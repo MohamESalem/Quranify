@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- Fonts are bundled locally (fonts/) — MV3 forbids loading remote resources, and
+     it avoids leaking the user's IP to Google on every popup open. -->
+<link href="fonts/fonts.css" rel="stylesheet">
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: 'Poppins', system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    width: 384px;
+    height: 560px;
+    overflow: hidden;
+    background: #11171a; /* dark default; popup.js sets the active theme on boot */
+  }
+  .qscroll::-webkit-scrollbar { width: 6px; }
+  .qscroll::-webkit-scrollbar-thumb { background: #33433f; border-radius: 8px; }
+  .qscroll::-webkit-scrollbar-track { background: transparent; }
+  @keyframes qwave { 0%,100% { transform: scaleY(0.35); } 50% { transform: scaleY(1); } }
+  @keyframes qtoast { 0% { transform: translateX(-50%) translateY(12px); opacity: 0; } 100% { transform: translateX(-50%) translateY(0); opacity: 1; } }
+  @keyframes qfade { 0% { opacity: 0; } 100% { opacity: 1; } }
+  @keyframes qspin { 100% { transform: rotate(360deg); } }
+  .qspin { animation: qspin 0.8s linear infinite; transform-origin: center; }
+
+  /* ---- Button life: subtle, consistent feedback on every tappable element ----
+   * .hoverable is on ~every clickable node. A soft hover tint + a small press-down
+   * gives buttons a tactile feel without anything flashy. */
+  .hoverable {
+    transition: transform .12s ease, opacity .15s ease, box-shadow .15s ease, filter .15s ease;
+    -webkit-tap-highlight-color: transparent;
+  }
+  /* brightness layers over any background (transparent rows and tinted cards alike)
+   * with no stacking issues; --hoverAmt is tuned per theme by popup.js. */
+  .hoverable:hover { filter: brightness(var(--hoverAmt, 1.12)); }
+  .hoverable:active { transform: scale(0.94); }
+
+  /* The big circular play/pause button: gentle lift on hover, press-in on click. */
+  .qplay { transition: transform .14s cubic-bezier(.34,1.56,.64,1), box-shadow .14s ease, background-color .15s ease; }
+  .qplay:hover { transform: scale(1.06); }
+  .qplay:active { transform: scale(0.95); }
+
+  /* Toggle switch knob slides; the track colour eases (set inline in JS). */
+  .qtoggle { transition: background-color .18s ease, justify-content 0s; }
+  .qtoggle > div { transition: transform .18s cubic-bezier(.34,1.4,.64,1); }
+
+  /* Chips / pills: a touch of press feedback (they aren't .hoverable). */
+  .qchip { transition: transform .12s ease, background-color .15s ease, border-color .15s ease, color .15s ease; }
+  .qchip:active { transform: scale(0.95); }
+
+  /* Newly-appearing rows/cards fade+rise in so screen changes feel alive. */
+  @keyframes qrise { 0% { opacity: 0; transform: translateY(6px); } 100% { opacity: 1; transform: translateY(0); } }
+
+  /* Screen-change transitions: the incoming screen slides+fades in with a slight
+   * springy settle. Direction is set by JS (.qscreen-fwd going deeper, .qscreen-back
+   * returning) so navigation has a sense of spatial flow. */
+  @keyframes qscreenFwd { 0% { opacity: 0; transform: translateX(18px) scale(0.988); } 100% { opacity: 1; transform: translateX(0) scale(1); } }
+  @keyframes qscreenBack { 0% { opacity: 0; transform: translateX(-18px) scale(0.988); } 100% { opacity: 1; transform: translateX(0) scale(1); } }
+  .qscreen-fwd > * { animation: qscreenFwd .28s cubic-bezier(.3,1.22,.5,1) both; }
+  .qscreen-back > * { animation: qscreenBack .28s cubic-bezier(.3,1.22,.5,1) both; }
+
+  /* Theme/accent switch: the rebuilt screen cross-fades in instead of snapping. */
+  .qthemefade > * { animation: qfade .32s ease both; }
+
+  /* Staggered list entrances: children of a .qstagger container rise in one after
+   * another (capped at the first 12 — anything deeper is below the fold anyway). */
+  .qstagger > * { animation: qrise .3s cubic-bezier(.22,1,.36,1) both; }
+  .qstagger > *:nth-child(2)  { animation-delay: 22ms; }
+  .qstagger > *:nth-child(3)  { animation-delay: 44ms; }
+  .qstagger > *:nth-child(4)  { animation-delay: 66ms; }
+  .qstagger > *:nth-child(5)  { animation-delay: 88ms; }
+  .qstagger > *:nth-child(6)  { animation-delay: 110ms; }
+  .qstagger > *:nth-child(7)  { animation-delay: 132ms; }
+  .qstagger > *:nth-child(8)  { animation-delay: 154ms; }
+  .qstagger > *:nth-child(9)  { animation-delay: 176ms; }
+  .qstagger > *:nth-child(10) { animation-delay: 198ms; }
+  .qstagger > *:nth-child(11) { animation-delay: 220ms; }
+  .qstagger > *:nth-child(12) { animation-delay: 242ms; }
+
+  /* Play/pause icon morph: the incoming glyph pops in with a springy scale. */
+  @keyframes qpopin { 0% { transform: scale(0.5); opacity: 0.3; } 100% { transform: scale(1); opacity: 1; } }
+  .qpopicon { animation: qpopin .26s cubic-bezier(.34,1.56,.64,1) both; }
+
+  /* Heart pop when a favourite is added. */
+  @keyframes qpop { 0% { transform: scale(1); } 40% { transform: scale(1.35); } 100% { transform: scale(1); } }
+  .qpop { animation: qpop .32s cubic-bezier(.34,1.56,.64,1); }
+
+  /* Pulsing "live" dot on the radio card. */
+  @keyframes qpulse { 0%,100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.35; transform: scale(0.7); } }
+
+  /* Bottom sheets (sleep timer / add-to-playlist / confirm / rename) slide up from
+   * the bottom edge while the overlay dims + blurs the screen behind them, so they
+   * read as a physical layer above the app rather than popping into place. */
+  @keyframes qsheetup { 0% { transform: translateY(100%); } 100% { transform: translateY(0); } }
+  .qsheet { animation: qsheetup .3s cubic-bezier(.22,1,.36,1); }
+  .qdim { backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
+
+  @media (prefers-reduced-motion: reduce) {
+    .hoverable, .qplay, .qtoggle, .qtoggle > div, .qchip { transition: none; }
+    .hoverable:active, .qplay:hover, .qplay:active, .qchip:active { transform: none; }
+    .qpop { animation: none; }
+    .qscreen-fwd > *, .qscreen-back > * { animation: none; }
+    .qsheet { animation: none; }
+    .qstagger > *, .qthemefade > *, .qpopicon { animation: none; }
+  }
+  #app {
+    position: relative;
+    width: 384px;
+    height: 560px;
+    display: flex;
+    flex-direction: column;
+    background: #11171a;
+    overflow: hidden;
+  }
+
+  /* Scrollable regions get a soft fade at top & bottom so content dissolves into
+   * the header/footer instead of hard-clipping. The mask is applied via .qfademask
+   * (set by JS with the right edge sizes). */
+  .qfademask {
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 16px), transparent 100%);
+            mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 16px), transparent 100%);
+  }
+  /* Pressable list rows: slightly stronger press feedback than generic .hoverable. */
+  .qrow:active { transform: scale(0.975); }
+  /* A reusable card-rise on first paint for empty states / banners. */
+  .qcardrise { animation: qrise .26s cubic-bezier(.22,1,.36,1) both; }
+</style>
+</head>
+<body>
+  <div id="app"></div>
+  <script src="vendor/kofi-widget2.js"></script>
+  <script src="i18n.js"></script>
+  <script src="telawat-db.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
