@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Quranify - Quran Player, Recitation & Radio",
-  "version": "2.2.1",
+  "version": "2.2.2",
   "description": "Listen to Quran from 40+ reciters, live Quran radio, verse translations, and uninterrupted background playback while browsing.",
   "action": {
     "default_popup": "popup.html",

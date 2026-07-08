@@ -90,6 +90,14 @@ let settings = { autoplay: true, repeat: 'off', shuffle: false };
 const SLEEP_ALARM = 'quranSleepTimer';
 let sleepEndOfSurah = false;
 let surahList = ['1']; // ordered list of chapter numbers (natural order)
+// Localized surah display names ("سورة الفاتحة"), keyed by chapter number and
+// pushed by the popup. Used to label the OS media controls when the BACKGROUND
+// changes the track (auto-advance, hardware media keys) with the popup closed.
+let surahNames = {};
+// {title, artist} display strings of the current source, forwarded to the
+// offscreen doc's MediaSession with every source command. Persisted so a
+// cold-started worker can still label a media-key-initiated track change.
+let trackMeta = null;
 // A stable shuffled permutation of surahList, computed once by the popup when
 // shuffle is turned on and pushed here. We walk THIS order for next/prev/auto-
 // advance while shuffle is on, so going back returns to the surah just played
@@ -103,7 +111,7 @@ let playOrder = null;
 const BG_STORE_KEY = 'quranExtBgSettings';
 function persistSettings() {
   if (chrome.storage && chrome.storage.local) {
-    chrome.storage.local.set({ [BG_STORE_KEY]: { settings, surahList, playOrder, sleepEndOfSurah, volume: snapshot.volume, prevVolume: snapshot.prevVolume } });
+    chrome.storage.local.set({ [BG_STORE_KEY]: { settings, surahList, playOrder, sleepEndOfSurah, volume: snapshot.volume, prevVolume: snapshot.prevVolume, surahNames, trackMeta } });
   }
 }
 // True once settings have been restored from storage on this cold start, OR the
@@ -120,6 +128,8 @@ function applyStoredSettings(s) {
   sleepEndOfSurah = !!s.sleepEndOfSurah;
   if (typeof s.volume === 'number' && isFinite(s.volume)) snapshot.volume = Math.max(0, Math.min(1, s.volume));
   if (typeof s.prevVolume === 'number' && isFinite(s.prevVolume) && s.prevVolume > 0) snapshot.prevVolume = Math.min(1, s.prevVolume);
+  if (s.surahNames && typeof s.surahNames === 'object') surahNames = s.surahNames;
+  if (s.trackMeta && typeof s.trackMeta === 'object') trackMeta = s.trackMeta;
 }
 // Resolves once the stored settings have been read on this cold start. The global
 // volume-key handler awaits this so an early keypress adjusts the persisted volume.
@@ -270,27 +280,43 @@ function nextReq(fromPopup) {
   return reqCounter;
 }
 
-function startPlay(reciterId, surahNum, reqId) {
+// Display strings for a background-initiated source change (auto-advance, media
+// keys): the popup isn't open to supply localized names, so use the surah-name
+// map it pushed earlier and keep the reciter line from the last explicit play.
+function autoMeta(reciterId, surahNum) {
+  return {
+    title: surahNames[String(surahNum)] || ('Surah ' + surahNum),
+    artist: (trackMeta && trackMeta.artist) || ''
+  };
+}
+
+function startPlay(reciterId, surahNum, reqId, meta) {
   snapshot.reqId = nextReq(reqId);
   snapshot.reciterId = reciterId;
   snapshot.surahNum = String(surahNum);
   snapshot.status = 'loading';
   snapshot.elapsed = 0; snapshot.duration = 0; snapshot.curAyahKey = null;
   snapshot.isLive = false;
-  sendToOffscreen({ cmd: 'play', reciterId: snapshot.reciterId, surahNum: snapshot.surahNum });
+  trackMeta = meta || autoMeta(reciterId, surahNum);
+  persistSettings();
+  sendToOffscreen({ cmd: 'play', reciterId: snapshot.reciterId, surahNum: snapshot.surahNum, meta: trackMeta });
   broadcast();
 }
 
 // Start the continuous live Quran radio. It's a single endless source — no
 // playlist, no surah list, no auto-advance — so we leave playlist mode and just
 // hand the offscreen the radio command.
-function startRadio(reqId) {
+function startRadio(reqId, meta) {
   clearPlaylist();
   snapshot.reqId = nextReq(reqId);
   snapshot.status = 'loading';
   snapshot.elapsed = 0; snapshot.duration = 0; snapshot.curAyahKey = null;
   snapshot.isLive = true;
-  sendToOffscreen({ cmd: 'radio' });
+  // meta = the popup's localized station name; the offscreen falls back to its
+  // own built-in station strings when this is null.
+  trackMeta = meta || null;
+  persistSettings();
+  sendToOffscreen({ cmd: 'radio', meta: trackMeta });
   broadcast();
 }
 
@@ -316,7 +342,9 @@ function advancePlaylist(dir) {
   // forward and back land on the same neighbours, like the surah-list nav above.
   playlistIndex = ((playlistIndex + dir) % playlist.length + playlist.length) % playlist.length;
   const it = playlist[playlistIndex];
-  startPlay(it.reciterId, it.surahNum);
+  // Playlist items carry their own display strings (built by the popup), so the
+  // OS media controls stay correct even when reciter AND surah change per step.
+  startPlay(it.reciterId, it.surahNum, undefined, it.title ? { title: it.title, artist: it.artist || '' } : undefined);
   return true;
 }
 
@@ -408,6 +436,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   function ingestSettings(m) {
     if (m.settings) settings = { ...settings, ...m.settings };
     if (Array.isArray(m.surahList) && m.surahList.length) surahList = m.surahList.map(String);
+    if (m.surahNames && typeof m.surahNames === 'object') surahNames = m.surahNames;
     if ('playOrder' in m) playOrder = Array.isArray(m.playOrder) && m.playOrder.length ? m.playOrder.map(String) : null;
     // Popup-pushed settings are the freshest source of truth — mark hydrated so a
     // still-pending rehydrate read won't overwrite them with an older stored copy.
@@ -445,26 +474,30 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     case 'play':
       ingestSettings(msg);
       clearPlaylist(); // a normal single recitation leaves playlist mode
-      startPlay(msg.reciterId, msg.surahNum, msg.reqId);
+      startPlay(msg.reciterId, msg.surahNum, msg.reqId, msg.meta);
       return false;
     case 'radio':
-      startRadio(msg.reqId);
+      startRadio(msg.reqId, msg.meta);
       return false;
     case 'playPlaylist':
       ingestSettings(msg);
       if (Array.isArray(msg.playlist) && msg.playlist.length) {
-        playlist = msg.playlist.map((it) => ({ reciterId: it.reciterId, surahNum: String(it.surahNum) }));
+        playlist = msg.playlist.map((it) => ({ reciterId: it.reciterId, surahNum: String(it.surahNum), title: it.title, artist: it.artist }));
         playlistIndex = Math.min(Math.max(0, msg.index || 0), playlist.length - 1);
         const it = playlist[playlistIndex];
-        startPlay(it.reciterId, it.surahNum, msg.reqId);
+        startPlay(it.reciterId, it.surahNum, msg.reqId, it.title ? { title: it.title, artist: it.artist || '' } : undefined);
       }
       return false;
     case 'nextSurah':
+      // The live radio has no next/previous — and stepping would silently swap the
+      // stream for whatever recitation was active before it. Ignore.
+      if (snapshot.isLive) return false;
       // Lone local upload (not in a playlist): no surah list to move through — ignore.
       if (isLocalId(snapshot.reciterId) && (!playlist || !playlist.length)) return false;
       if (!advancePlaylist(1)) startPlay(snapshot.reciterId, adjacentSurahNum(1), msg.reqId);
       return false;
     case 'prevSurah':
+      if (snapshot.isLive) return false;
       if (isLocalId(snapshot.reciterId) && (!playlist || !playlist.length)) return false;
       if (!advancePlaylist(-1)) startPlay(snapshot.reciterId, adjacentSurahNum(-1), msg.reqId);
       return false;
