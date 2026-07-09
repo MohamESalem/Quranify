@@ -82,6 +82,37 @@ function heroOrnament(color) {
   orn.innerHTML = `<svg viewBox="0 0 100 100" width="100%" height="100%"><g fill="none" stroke="currentColor" stroke-width="2"><rect x="21" y="21" width="58" height="58"/><rect x="21" y="21" width="58" height="58" transform="rotate(45 50 50)"/></g><g fill="none" stroke="currentColor" stroke-width="1.2"><rect x="35" y="35" width="30" height="30" transform="rotate(22.5 50 50)"/></g></svg>`;
   return orn;
 }
+// Seamless tiled star-and-cross tessellation (the classic khatam lattice) as a
+// CSS background-image layer. An 8-point star sits at the tile's center and at
+// each corner, so tiles join into a diagonal lattice of interlaced stars — the
+// signature geometry of Islamic ornament. Very low alpha: it must read as fabric
+// texture behind content, never as pattern competing with it. `color` overrides
+// the accent-derived default (a full CSS color, e.g. a red tint for live radio).
+function geoTileBg(color) {
+  const c = T();
+  const col = color || (c.accentText + (state.theme === 'dark' ? '1c' : '14'));
+  const star = (cx, cy) => `<g transform="translate(${cx} ${cy})"><rect x="-11" y="-11" width="22" height="22"/><rect x="-11" y="-11" width="22" height="22" transform="rotate(45)"/></g>`;
+  const svgStr = `<svg xmlns="http://www.w3.org/2000/svg" width="56" height="56" viewBox="0 0 56 56"><g fill="none" stroke="${col}" stroke-width="1">${star(28, 28)}${star(0, 0)}${star(56, 0)}${star(0, 56)}${star(56, 56)}</g></svg>`;
+  return `url("data:image/svg+xml,${encodeURIComponent(svgStr)}")`;
+}
+// Surah-number medallion: the interlaced two-square octagram used as the ayah/surah
+// marker in printed mushafs, drawn around the number. Fills are painted first and
+// strokes on top so the two squares read as one interlaced rosette. Digits follow
+// the app language (Arabic-Indic in Arabic/Urdu) like a real mushaf.
+function surahMedallion(num, size) {
+  const c = T();
+  const s = size || 38;
+  const wrap = el('div', `position:relative;width:${s}px;height:${s}px;flex:none;display:flex;align-items:center;justify-content:center;`);
+  const art = el('div', 'position:absolute;inset:0;pointer-events:none;');
+  art.innerHTML = `<svg viewBox="0 0 44 44" width="100%" height="100%">
+    <g fill="${c.accentSoft}"><rect x="9" y="9" width="26" height="26" rx="6"/><rect x="9" y="9" width="26" height="26" rx="6" transform="rotate(45 22 22)"/></g>
+    <g fill="none" stroke="${c.accent}" stroke-width="1.1" opacity="0.75"><rect x="9" y="9" width="26" height="26" rx="6"/><rect x="9" y="9" width="26" height="26" rx="6" transform="rotate(45 22 22)"/></g>
+  </svg>`;
+  const digits = (state.appLang === 'Arabic' || state.appLang === 'Urdu') ? toArabicDigits(num) : String(num);
+  const label = el('span', `position:relative;color:${c.accentText};font-weight:700;font-size:${String(num).length > 2 ? 10.5 : 12.5}px;letter-spacing:-0.2px;`, { text: digits });
+  wrap.appendChild(art); wrap.appendChild(label);
+  return wrap;
+}
 
 /* ----------------------------------------------------------------------------
  * Data
@@ -317,7 +348,15 @@ const reciterIndex = (id) => Math.max(0, RECITERS.findIndex((r) => r.id === id))
 // theme; this one reads the theme itself so it works from any scope).
 function catHeading(txt, mt) {
   const c = T();
-  return el('div', `font-size:11.5px;font-weight:800;color:${c.label};text-transform:uppercase;letter-spacing:1px;margin:${mt};`, { text: txt });
+  // Mushaf-style heading: the label is followed by a small accent diamond and a
+  // hairline fading toward the far edge — the divider vocabulary of printed
+  // mushaf section rules. Flex handles RTL ordering; the gradient's physical
+  // direction is flipped manually since CSS gradients ignore direction:rtl.
+  const row = el('div', `display:flex;align-items:center;gap:8px;margin:${mt};`);
+  row.appendChild(el('div', `font-size:11.5px;font-weight:800;color:${c.label};text-transform:uppercase;letter-spacing:1px;flex:none;`, { text: txt }));
+  row.appendChild(el('div', `width:4px;height:4px;flex:none;transform:rotate(45deg);background:${c.accentText};opacity:0.55;`));
+  row.appendChild(el('div', `flex:1;height:1px;background:linear-gradient(to ${L().rtl ? 'left' : 'right'}, ${c.line2} 0%, transparent 100%);`));
+  return row;
 }
 // Render the reciter list into `list`, grouped under category headings (CATS
 // order). `filterFn` (optional) keeps only matching reciters; when filtering
@@ -1728,7 +1767,7 @@ function surahRowNode(ch, onPlay, addEntry) {
   const selected = selecting && state.selKeys.indexOf(entryKey(addEntry)) >= 0;
   const row = el('div', `display:flex;align-items:center;gap:13px;padding:10px 12px;margin-bottom:3px;border-radius:13px;cursor:pointer;background:${selected ? c.accentSoft : 'transparent'};`, { onClick: selecting ? (() => toggleSelectEntry(addEntry)) : (onPlay ? (() => onPlay(ch)) : (() => goPickReciter(ch.num))) });
   row.classList.add('hoverable', 'qrow');
-  row.appendChild(el('div', `width:38px;height:38px;border-radius:11px;background:${c.accentSoft};color:${c.accentText};display:flex;align-items:center;justify-content:center;font-weight:600;font-size:13.5px;flex:none;`, { text: ch.num }));
+  row.appendChild(surahMedallion(ch.num, 38));
   const mid = el('div', 'flex:1;min-width:0;');
   mid.appendChild(el('div', `font-size:14.5px;font-weight:600;color:${c.text};`, { text: chapterName(ch) }));
   mid.appendChild(el('div', `font-size:12px;color:${c.faint};margin-top:1px;`, { text: L().ayahsLabel(ch.ayahs) }));
@@ -1747,7 +1786,9 @@ function surahRowNode(ch, onPlay, addEntry) {
 function radioCardNode(opts) {
   const c = T(), t = L();
   const o = opts || {};
-  const bg = o.lastPlayed ? heroGradient() : c.panel2;
+  // As the hero card it carries the same khatam-lattice texture as the recitation
+  // hero, tinted the radio's broadcast red.
+  const bg = o.lastPlayed ? `${geoTileBg('#c0473c' + (state.theme === 'dark' ? '22' : '18'))}, ${heroGradient()}` : c.panel2;
   const pad = o.lastPlayed ? 14 : 12, rad = o.lastPlayed ? 18 : 16;
   const card = el('div', `position:relative;overflow:hidden;display:flex;align-items:center;gap:12px;padding:${pad}px;border-radius:${rad}px;background:${bg};border:1px solid ${c.line2};box-shadow:${cardShadow(o.lastPlayed ? 1.2 : 1)};cursor:pointer;`, { onClick: o.lastPlayed ? openLastPlayed : playRadio });
   card.classList.add('hoverable');
@@ -2014,8 +2055,11 @@ function homeScreen() {
   searchWrap.appendChild(searchBar);
   root.appendChild(searchWrap);
 
-  const scroll = el('div', 'flex:1;overflow-y:auto;padding:4px 18px 8px;'); scroll.className = 'qscroll qfademask qstagger';
-  const sectionHeading = (txt, mt) => el('div', `font-size:11.5px;font-weight:800;color:${c.label};text-transform:uppercase;letter-spacing:1px;margin:${mt};`, { text: txt });
+  // Top padding ≥ the qfademask's 14px top fade zone, so the streak card (the
+  // first child) sits fully below the fade instead of having its top edge
+  // permanently dimmed — that dim read as a "shadow" cast by the search bar.
+  const scroll = el('div', 'flex:1;overflow-y:auto;padding:14px 18px 8px;'); scroll.className = 'qscroll qfademask qstagger';
+  const sectionHeading = (txt, mt) => catHeading(txt, mt); // same mushaf-style rule everywhere
 
   // Listening-streak strip (7 misbaha beads + streak count) — glanceable, one tap
   // to the full sheet. Forced fetch: the strip must be current the moment you
@@ -2046,7 +2090,7 @@ function homeScreen() {
     // Last played / quick-start card (live-updating reciter+surah, or a local upload).
     const lpLocal = isLocalId(state.reciterId);
     const lpU = lpLocal ? uploadById(state.reciterId) : null;
-    const lp = el('div', `position:relative;overflow:hidden;display:flex;align-items:center;gap:12px;padding:14px;border-radius:18px;background:${heroGradient()};border:1px solid ${c.line2};box-shadow:${cardShadow(1.2)};cursor:pointer;`, { onClick: openLastPlayed }); lp.classList.add('hoverable');
+    const lp = el('div', `position:relative;overflow:hidden;display:flex;align-items:center;gap:12px;padding:14px;border-radius:18px;background:${geoTileBg()}, ${heroGradient()};border:1px solid ${c.line2};box-shadow:${cardShadow(1.2)};cursor:pointer;`, { onClick: openLastPlayed }); lp.classList.add('hoverable');
     lp.appendChild(heroOrnament(c.accentText));
     const lpAv = lpLocal
       ? el('div', `width:44px;height:44px;border-radius:11px;background:${c.panel2};display:flex;align-items:center;justify-content:center;color:${c.accentText};flex:none;`)
@@ -2140,7 +2184,8 @@ function headerSimple(title, onBack) {
   // Design system v2 header: bigger, heavier title with a faint accent wash and a
   // tactile bordered back chip. No close-X — the persistent tab bar's Home tab is
   // always one tap away, so a second "leave" affordance is just clutter.
-  const head = el('div', `display:flex;align-items:center;gap:12px;padding:15px 16px 13px;border-bottom:1px solid ${c.line};background:linear-gradient(180deg, ${c.accentSoft} -40%, transparent 92%);`);
+  // The khatam lattice tiles over the wash — quiet Islamic texture on every header.
+  const head = el('div', `display:flex;align-items:center;gap:12px;padding:15px 16px 13px;border-bottom:1px solid ${c.line};background:${geoTileBg()}, linear-gradient(180deg, ${c.accentSoft} -40%, transparent 92%);`);
   const back = el('div', `width:36px;height:36px;border-radius:12px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.accentText};background:${c.accentSoft};border:1px solid ${c.line2};flex:none;`, { title: t.tipBack, onClick: onBack }); back.classList.add('hoverable'); back.appendChild(svg(ICON.back(t.rtl)));
   head.appendChild(back);
   head.appendChild(el('div', `flex:1;font-size:18.5px;font-weight:800;letter-spacing:-0.3px;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: title }));
@@ -2153,7 +2198,7 @@ function headerSimple(title, onBack) {
 // re-enter. Used by the surah/reciter pickers.
 function selectableHeader(title, onBack, context) {
   const c = T(), t = L();
-  const head = el('div', `display:flex;align-items:center;gap:10px;padding:16px 12px 14px;border-bottom:1px solid ${c.line};`);
+  const head = el('div', `display:flex;align-items:center;gap:10px;padding:16px 12px 14px;border-bottom:1px solid ${c.line};background:${geoTileBg()}, linear-gradient(180deg, ${c.accentSoft} -40%, transparent 92%);`);
   if (state.selectMode) {
     const cancel = el('div', `padding:6px 10px;border-radius:9px;cursor:pointer;color:${c.sub};font-size:13.5px;font-weight:600;`, { text: t.cancel, onClick: exitSelectMode }); cancel.classList.add('hoverable');
     head.appendChild(cancel);
@@ -2395,7 +2440,7 @@ function pickReciterScreen() {
 
   // Surah banner — confirms which surah you're about to pick a reciter for.
   const banner = el('div', `display:flex;align-items:center;gap:12px;margin:12px 16px 4px;padding:11px 12px;border-radius:16px;background:${c.accentSoft};border:1px solid ${c.line2};`);
-  banner.appendChild(el('div', `width:42px;height:42px;border-radius:11px;background:${c.panel2};color:${c.accentText};display:flex;align-items:center;justify-content:center;font-weight:600;font-size:14px;flex:none;`, { text: ch.num }));
+  banner.appendChild(surahMedallion(ch.num, 42));
   const bMid = el('div', 'flex:1;min-width:0;');
   bMid.appendChild(el('div', `font-size:11.5px;font-weight:600;color:${c.label};text-transform:uppercase;letter-spacing:0.5px;`, { text: t.chooseReciterFor }));
   bMid.appendChild(el('div', `font-size:14.5px;font-weight:600;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px;`, { text: L().surahLabel(chapterName(ch)) }));
@@ -2441,7 +2486,7 @@ function playlistsScreen() {
   const root = el('div', 'display:flex;flex-direction:column;min-height:0;height:100%;');
   root.appendChild(headerSimple(t.playlists, () => go('home')));
 
-  const scroll = el('div', 'flex:1;overflow-y:auto;padding:10px 16px 16px;'); scroll.className = 'qscroll qfademask qstagger';
+  const scroll = el('div', 'flex:1;overflow-y:auto;padding:14px 16px 16px;'); scroll.className = 'qscroll qfademask qstagger';
 
   // Favorites — pinned at the top, heart-themed, drills into the favorites detail.
   scroll.appendChild(playlistHubRow(FAVORITES_ID, true));
@@ -2580,7 +2625,7 @@ function playlistDetailScreen() {
   banner.appendChild(bBtn); banner.appendChild(bMid);
   root.appendChild(banner); refs.plPlayAll = banner;
 
-  const list = el('div', 'flex:1;overflow-y:auto;padding:6px 16px 14px;'); list.className = 'qscroll qfademask qstagger';
+  const list = el('div', 'flex:1;overflow-y:auto;padding:14px 16px 14px;'); list.className = 'qscroll qfademask qstagger';
   root.appendChild(list); refs.plList = list;
   fillPlaylistDetail(id);
   return root;
@@ -2594,7 +2639,7 @@ function telawatScreen() {
   const root = el('div', 'display:flex;flex-direction:column;min-height:0;height:100%;');
   root.appendChild(headerSimple(t.myTelawat, () => go('home')));
 
-  const scroll = el('div', 'flex:1;overflow-y:auto;padding:4px 0 16px;'); scroll.className = 'qscroll qfademask qstagger';
+  const scroll = el('div', 'flex:1;overflow-y:auto;padding:14px 0 16px;'); scroll.className = 'qscroll qfademask qstagger';
 
   // Hidden file input + an "Add a recitation" button. `multiple` lets the user pick
   // several MP3s at once; they're added one after another (see addUploadFiles).
@@ -2693,8 +2738,17 @@ function playerScreen() {
   // than a flat list. Accent-tinted normally; warm red while the live radio plays.
   // Painted first (and pointer-transparent) so all content sits above it.
   const ambientTint = state.isLive ? 'rgba(192,71,60,0.18)' : c.glow;
-  const ambient = el('div', `position:absolute;top:0;left:0;right:0;height:330px;pointer-events:none;background:radial-gradient(ellipse 350px 265px at 50% 128px, ${ambientTint} 0%, transparent 72%);`);
-  root.appendChild(ambient);
+  // The wash and the khatam lattice live INSIDE the scroll container (anchored to
+  // its content top), so the whole now-playing scene — pattern, glow, avatar —
+  // scrolls away as one piece. A screen-pinned pattern with content sliding over
+  // it reads as the shapes drifting against the page.
+  const ambient = el('div', `position:absolute;top:0;left:0;right:0;height:300px;pointer-events:none;background:radial-gradient(ellipse 350px 265px at 50% 64px, ${ambientTint} 0%, transparent 72%);`);
+  // Khatam lattice woven into the ambient wash: the star tessellation shows only
+  // inside a radial mask around the avatar, so the now-playing scene sits on a
+  // halo of Islamic geometry that dissolves into the plain background.
+  const geoMask = 'radial-gradient(ellipse 300px 230px at 50% 58px, #000 0%, transparent 74%)';
+  const geoTint = state.isLive ? '#e0483b' + (state.theme === 'dark' ? '30' : '26') : c.accentText + (state.theme === 'dark' ? '30' : '22');
+  const geo = el('div', `position:absolute;top:0;left:0;right:0;height:300px;pointer-events:none;background:${geoTileBg(geoTint)};-webkit-mask-image:${geoMask};mask-image:${geoMask};`);
 
   const head = el('div', `display:flex;align-items:center;gap:12px;padding:16px 16px 14px;border-bottom:1px solid ${c.line};`);
   const back = el('div', `width:34px;height:34px;border-radius:9px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.sub};`, { title: t.tipBack, onClick: () => go(playerBackTarget()) }); back.classList.add('hoverable'); back.appendChild(svg(ICON.back(t.rtl)));
@@ -2719,9 +2773,10 @@ function playerScreen() {
   // qfademask: same soft bottom-fade as every other scrollable screen, so the
   // content below the fold (ayah card, Support button, tools) reads as
   // scrollable instead of the screen looking finished at the volume row.
-  const scroll = el('div', 'flex:1;overflow-y:auto;'); scroll.className = 'qscroll qfademask';
+  const scroll = el('div', 'flex:1;overflow-y:auto;position:relative;'); scroll.className = 'qscroll qfademask';
+  scroll.appendChild(ambient); scroll.appendChild(geo);
 
-  const top = el('div', 'padding:16px 22px 12px;text-align:center;');
+  const top = el('div', 'position:relative;padding:16px 22px 12px;text-align:center;');
   const isLocal = isLocalId(state.reciterId);
   const localU = isLocal ? uploadById(state.reciterId) : null;
   // Avatar: live radio = red broadcast; local upload = upload glyph; else reciter initials.
@@ -2903,7 +2958,10 @@ function playerScreen() {
   // Tools — three pill-cards (Sleep / Repeat / Shuffle). Each shows a clear ON state:
   // an accent-soft fill, accent border and accent text/icon, so what's active reads
   // at a glance (the old flat row only changed the text colour).
-  const tools = el('div', `display:flex;gap:9px;padding:16px 18px 6px;margin-top:8px;border-top:1px solid ${c.line};`);
+  // Pinned footer (not part of the scroll): Sleep / Repeat / Shuffle stay reachable
+  // no matter how far the ayah card or Support section scrolls. Opaque panel bg +
+  // top shadow so scrolled content visibly slides underneath it.
+  const tools = el('div', `display:flex;gap:9px;padding:11px 18px 12px;border-top:1px solid ${c.line};background:${c.panel};box-shadow:0 -6px 20px -8px ${c.shadow};`);
   const toolPill = (icon, labelText, active, onClick) => {
     const pill = el('div', `flex:1;display:flex;flex-direction:column;align-items:center;gap:6px;padding:12px 4px;border-radius:14px;cursor:pointer;border:1.5px solid ${active ? c.accentText : c.line2};background:${active ? c.accentSoft : c.chipBg};color:${active ? c.accentText : c.sub};`, { onClick });
     pill.classList.add('hoverable', 'qrow');
@@ -2917,10 +2975,10 @@ function playerScreen() {
   const repeatBtn = toolPill(ICON.repeat, repeatLabel(), state.repeat !== 'off', toggleRepeat);
   const shufBtn = toolPill(ICON.shuffle, t.shuffle, state.shuffle, toggleShuffle);
   tools.appendChild(sleepBtn); tools.appendChild(repeatBtn); tools.appendChild(shufBtn);
-  scroll.appendChild(tools);
   refs.sleepBtn = sleepBtn; refs.repeatBtn = repeatBtn; refs.repeatLbl = repeatBtn._lbl; refs.shufBtn = shufBtn;
 
   root.appendChild(scroll);
+  root.appendChild(tools);
   return root;
 }
 
@@ -2978,7 +3036,17 @@ function fillAyahCard() {
   }
   if (v && v.arabic) {
     card.appendChild(el('div', `font-family:'Amiri','Noto Naskh Arabic',serif;font-size:23px;line-height:2.0;color:${c.text};text-align:right;direction:rtl;`, { text: v.arabic }));
-    if (vlang.tid && v.translation) card.appendChild(el('div', `font-size:13.5px;color:${c.sub};margin-top:10px;line-height:1.6;text-align:${align};direction:${dir};`, { text: v.translation }));
+    if (vlang.tid && v.translation) {
+      // Mushaf-style rule between the verse and its translation: hairlines meeting
+      // at a small 8-point star, echoing the ayah-marker rosette.
+      const rule = el('div', 'display:flex;align-items:center;gap:9px;margin:12px 0 10px;');
+      const hair = (toDir) => el('div', `flex:1;height:1px;background:linear-gradient(to ${toDir}, transparent 0%, ${c.line2} 100%);`);
+      const star = el('div', `width:11px;height:11px;flex:none;color:${c.accentText};opacity:0.7;`);
+      star.innerHTML = `<svg viewBox="0 0 100 100" width="100%" height="100%"><g fill="none" stroke="currentColor" stroke-width="7"><rect x="22" y="22" width="56" height="56"/><rect x="22" y="22" width="56" height="56" transform="rotate(45 50 50)"/></g></svg>`;
+      rule.appendChild(hair('right')); rule.appendChild(star); rule.appendChild(hair('left'));
+      card.appendChild(rule);
+      card.appendChild(el('div', `font-size:13.5px;color:${c.sub};line-height:1.6;text-align:${align};direction:${dir};`, { text: v.translation }));
+    }
   } else {
     // total>0 but no verse yet = waiting for sync; versesSurah matching but empty =
     // still fetching; otherwise nothing has played, so prompt to press play.
