@@ -51,8 +51,14 @@ function toggleMute() { setVolume(snapshot.volume > 0 ? 0 : (snapshot.prevVolume
 
 // Global keyboard shortcuts (chrome.commands): work while any Chrome window has
 // focus, popup open or not. Volume keys default to Alt+Shift+Up/Down/M; next/
-// previous track bind to the keyboard's hardware media keys (⏭ / ⏮ — exempt from
-// Chrome's four-suggested-keys limit). All rebindable at chrome://extensions/shortcuts.
+// previous track ship UNBOUND (assignable at chrome://extensions/shortcuts).
+// They must NOT default to the hardware media keys (⏭ / ⏮): a chrome.commands
+// media-key binding makes Chrome hand those keys to the extension exclusively
+// and disable its own hardware-media-key handling, which breaks play/pause and
+// next/prev for every media session in the browser — other sites AND our own
+// player. Hardware media keys instead reach us through the offscreen document's
+// MediaSession action handlers, which Chrome routes to whichever session is
+// actually active (see offscreen.js applyMediaActions).
 if (chrome.commands && chrome.commands.onCommand) {
   chrome.commands.onCommand.addListener(async (command) => {
     // A cold-started worker may receive the key before the storage rehydrate below
