@@ -909,10 +909,18 @@ function ensurePlayOrder() {
   if (!valid) state.playOrder = makeShuffledOrder();
   return state.playOrder;
 }
+// Localized surah display names ("سورة الفاتحة"), keyed by chapter number. Pushed
+// to the background so it can label the OS media controls correctly when IT
+// changes the track (auto-advance, hardware media keys) with the popup closed.
+function surahNamesPayload() {
+  const m = {};
+  chapters.forEach((ch) => { m[ch.num] = L().surahLabel(chapterName(ch)); });
+  return m;
+}
 // The settings bundle every popup->bg command carries, so the background always
 // has fresh settings, the surah list, and the active shuffle order.
 function settingsPayload() {
-  return { settings: playbackSettings(), surahList: surahNumList(), playOrder: state.shuffle ? ensurePlayOrder() : null };
+  return { settings: playbackSettings(), surahList: surahNumList(), playOrder: state.shuffle ? ensurePlayOrder() : null, surahNames: surahNamesPayload() };
 }
 function pushSettings() { sendCmd('settings', settingsPayload()); }
 
@@ -940,9 +948,18 @@ function play({ reciterId, surahNum }) {
   state.isLive = false; state.lastRadio = false;
   state.status = 'loading'; state.hasPlayed = true;
   savePersisted();
-  sendSourceCmd('play', { reciterId: state.reciterId, surahNum: state.surahNum, ...settingsPayload() });
+  sendSourceCmd('play', { reciterId: state.reciterId, surahNum: state.surahNum, meta: currentTrackMeta(), ...settingsPayload() });
   ensureVerses();
   go('player');
+}
+// Localized {title, artist} display strings for the CURRENT source, shown by the
+// OS media controls (Chrome's global media widget / keyboard media overlay).
+function currentTrackMeta() {
+  if (isLocalId(state.reciterId)) {
+    const u = uploadById(state.reciterId);
+    return { title: u ? u.name : L().myTelawat, artist: L().myTelawat };
+  }
+  return { title: L().surahLabel(surahName()), artist: reciterName() };
 }
 // Open the surah picker for a reciter: the user chooses which surah to play instead
 // of auto-starting surah 1. Resets the picker's own search each time it's opened.
@@ -964,7 +981,9 @@ function playRadio() {
   state.elapsed = 0; state.duration = 0; state.curAyahKey = null; state.playing = true;
   state.status = 'loading'; state.isLive = true; state.lastRadio = true; state.hasPlayed = true;
   savePersisted();
-  sendSourceCmd('radio');
+  // Station name + "live broadcast" line for the OS media controls, in the app's
+  // language — so the widget names WHICH station is live, not just "live".
+  sendSourceCmd('radio', { meta: { title: L().radioTitle, artist: L().radioSub } });
   go('player');
 }
 // Tapping the "Last Played" / "Quick start" card: open the player AND start/resume
@@ -1156,12 +1175,19 @@ async function migrateFavorites() {
 // Resolve a favorite entry to the bits the player/playlist need. Returns null if
 // a local upload it points to has gone missing.
 function favToPlayItem(f) {
+  // Each item carries its localized display strings so the background can label
+  // the OS media controls as the playlist advances (popup may be closed by then).
   if (f.kind === 'local') {
     const u = uploadById(f.uploadId);
     if (!u) return null;
-    return { reciterId: f.uploadId, surahNum: '0' };
+    return { reciterId: f.uploadId, surahNum: '0', title: u.name, artist: L().myTelawat };
   }
-  return { reciterId: f.reciterId, surahNum: String(f.surahNum) };
+  const ch = chapterByNum(f.surahNum);
+  return {
+    reciterId: f.reciterId, surahNum: String(f.surahNum),
+    title: ch ? L().surahLabel(chapterName(ch)) : 'Surah ' + f.surahNum,
+    artist: reciterLabel(reciterById(f.reciterId))
+  };
 }
 // Display name for a favorite row (built-in reciter name, or upload name).
 function favEntryName(f) {
@@ -1520,8 +1546,10 @@ function patchVolume() {
 }
 
 function togglePlay() {
-  // After a load error the big button becomes a Retry control.
-  if (state.status === 'error') { play({}); return; }
+  // After a load error the big button becomes a Retry control. Retry the source
+  // this player actually shows: the live stream stays the live stream (play({})
+  // would silently swap it for the last reciter recitation).
+  if (state.status === 'error') { state.isLive ? playRadio() : play({}); return; }
   // While loading, the source isn't ready — sending 'toggle' would pause the
   // pending start and confuse the user. Ignore the tap (the spinner already shows
   // something is happening) rather than risk a restart.
@@ -2688,9 +2716,12 @@ function playerScreen() {
   const close = el('div', `width:34px;height:34px;border-radius:9px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.faint};`, { title: t.tipClose, onClick: () => go('home') }); close.classList.add('hoverable'); close.appendChild(svg(ICON.close)); head.appendChild(close);
   root.appendChild(head);
 
-  const scroll = el('div', 'flex:1;overflow-y:auto;'); scroll.className = 'qscroll';
+  // qfademask: same soft bottom-fade as every other scrollable screen, so the
+  // content below the fold (ayah card, Support button, tools) reads as
+  // scrollable instead of the screen looking finished at the volume row.
+  const scroll = el('div', 'flex:1;overflow-y:auto;'); scroll.className = 'qscroll qfademask';
 
-  const top = el('div', 'padding:22px 22px 18px;text-align:center;');
+  const top = el('div', 'padding:16px 22px 12px;text-align:center;');
   const isLocal = isLocalId(state.reciterId);
   const localU = isLocal ? uploadById(state.reciterId) : null;
   // Avatar: live radio = red broadcast; local upload = upload glyph; else reciter initials.
@@ -2710,7 +2741,7 @@ function playerScreen() {
   }
   const title = state.isLive ? t.radioTitle : (isLocal ? (localU ? localU.name : t.myTelawat) : reciterName());
   const subtitle = state.isLive ? t.radioSub : (isLocal ? t.myTelawat : L().surahLabel(surahName()));
-  const rn = el('div', `font-size:${state.isLive ? 16 : 18}px;font-weight:700;color:${c.text};margin-top:16px;`, { text: title });
+  const rn = el('div', `font-size:${state.isLive ? 16 : 18}px;font-weight:700;color:${c.text};margin-top:12px;`, { text: title });
   // For a built-in reciter the surah line is a TAP TARGET: it opens the surah picker
   // for this reciter, so the user can switch surahs without going Back. Live radio
   // and local uploads have no surah list, so their line stays plain text.
@@ -2724,7 +2755,7 @@ function playerScreen() {
   // clear focal point of the screen. The halo is a faint radial accent glow sized
   // a little larger than the avatar; av itself keeps its identity for in-place
   // patching (patchPlayerHeader still mutates refs.playerAvatar directly).
-  const halo = el('div', `position:relative;width:140px;height:140px;margin:0 auto;display:flex;align-items:center;justify-content:center;`);
+  const halo = el('div', `position:relative;width:128px;height:128px;margin:0 auto;display:flex;align-items:center;justify-content:center;`);
   const haloGlow = el('div', `position:absolute;inset:0;border-radius:50%;background:radial-gradient(circle at center, ${c.glow} 0%, transparent 68%);`);
   halo.appendChild(haloGlow);
   av.style.margin = '0';            // centering is now the halo's job
@@ -2738,7 +2769,7 @@ function playerScreen() {
   top.appendChild(nosync);
   refs.playerAvatar = av; refs.playerReciter = rn; refs.playerSurah = sn; refs.playerNoSync = nosync;
 
-  const wave = el('div', 'display:flex;align-items:flex-end;justify-content:center;gap:3px;height:30px;margin:18px 0 6px;');
+  const wave = el('div', 'display:flex;align-items:flex-end;justify-content:center;gap:3px;height:30px;margin:12px 0 4px;');
   waveHeights.forEach((h, i) => wave.appendChild(el('span', `width:3px;border-radius:3px;background:${c.accent};height:${h}px;transform-origin:bottom;animation:qwave ${(0.8 + (i % 4) * 0.1).toFixed(2)}s ease-in-out infinite;animation-delay:${(-(i % 7) * 0.13).toFixed(2)}s;animation-play-state:${state.playing ? 'running' : 'paused'};`)));
   top.appendChild(wave); refs.wave = wave;
 
@@ -2800,7 +2831,7 @@ function playerScreen() {
 
   // Transport is conventionally LTR (prev on the left, next on the right) even when
   // the UI is RTL — so force LTR on the controls row.
-  const ctrls = el('div', 'display:flex;align-items:center;justify-content:center;gap:16px;margin-top:20px;direction:ltr;');
+  const ctrls = el('div', 'display:flex;align-items:center;justify-content:center;gap:16px;margin-top:14px;direction:ltr;');
   const prevSurahBtn = el('div', `width:40px;height:40px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.sub};`, { onClick: () => gotoSurah(-1) }); prevSurahBtn.classList.add('hoverable'); prevSurahBtn.appendChild(svg(ICON.prevTrack(22)));
   const sb1 = el('div', `width:46px;height:46px;border-radius:50%;border:1.6px solid ${c.line2};display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.text};position:relative;`, { onClick: () => skip(-15) }); sb1.classList.add('hoverable'); sb1.appendChild(svg(ICON.skipBack)); sb1.appendChild(el('span', `position:absolute;font-size:8.5px;font-weight:700;color:${c.text};margin-top:2px;`, { text: '15' }));
   const playBtn = el('div', `width:72px;height:72px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 10px 26px -6px ${c.glow}, 0 4px 12px -4px ${c.shadow};`, { onClick: togglePlay });
@@ -2823,7 +2854,7 @@ function playerScreen() {
   // value lives in the background, so it also applies while the popup is closed
   // and follows the global Alt+Shift+↑/↓/M shortcuts. Forced LTR like the seek
   // bar: left-to-right growth is the universal volume convention.
-  const volWrap = el('div', 'display:flex;align-items:center;justify-content:center;margin-top:14px;direction:ltr;min-height:36px;');
+  const volWrap = el('div', 'display:flex;align-items:center;justify-content:center;margin-top:8px;direction:ltr;min-height:36px;');
   const volBtn = el('div', `width:36px;height:36px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.sub};flex:none;`, { title: t.tipVolume, onClick: () => { state.volOpen = !state.volOpen; renderVolPanel(); } });
   volBtn.classList.add('hoverable');
   volBtn.appendChild(svg(volIcon(19)));

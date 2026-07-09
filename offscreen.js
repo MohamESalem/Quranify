@@ -46,6 +46,111 @@ function setObjectUrl(url) {
 
 // Cairo live Quran radio — a continuous MP3 stream (no metadata, no segments).
 const RADIO_URL = 'https://quran.yousefheiba.com/api/radio';
+// Station display strings for the OS media controls, used when a radio command
+// arrives without display strings (e.g. replayed after a service-worker restart).
+// The popup normally passes its localized copy of the same station name.
+const RADIO_FALLBACK_META = {
+  title: 'إذاعة القرآن الكريم من القاهرة',
+  artist: 'Holy Quran Radio — Cairo'
+};
+
+/* ----------------------------------------------------------------------------
+ * OS media controls (MediaSession). Chrome routes the keyboard's hardware
+ * play/pause key — and the Global Media Controls widget — through the media
+ * session of this offscreen document. Without metadata the OS widget shows a
+ * nameless "LIVE" entry (no station name), and without explicit action handlers
+ * the default pause behaviour bypasses our live-stream reconnect bookkeeping.
+ * So we always publish WHAT is playing (station name / reciter + surah / upload
+ * name) and own every media action ourselves.
+ * -------------------------------------------------------------------------- */
+const hasMediaSession = typeof navigator !== 'undefined' && 'mediaSession' in navigator;
+// {title, artist} display strings for the active source, localized by the popup
+// and forwarded by the background with each source command.
+let currentMeta = null;
+function setMediaMetadata() {
+  if (!hasMediaSession) return;
+  try {
+    const m = currentMeta || (isLive ? RADIO_FALLBACK_META : null) || { title: 'Quranify', artist: '' };
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: m.title || 'Quranify',
+      artist: m.artist || '',
+      artwork: [{ src: chrome.runtime.getURL('icons/icon128.png'), sizes: '128x128', type: 'image/png' }]
+    });
+  } catch (_) {}
+}
+function setPlaybackState() {
+  if (!hasMediaSession) return;
+  try { navigator.mediaSession.playbackState = (!audio.paused && !audio.ended) ? 'playing' : 'paused'; } catch (_) {}
+}
+// (Re)register the media-session action handlers for the current mode. Live has
+// no next/prev/seek — those handlers are removed so the OS widget doesn't offer
+// dead buttons. Called at startup and whenever isLive flips.
+function applyMediaActions() {
+  if (!hasMediaSession) return;
+  const set = (a, fn) => { try { navigator.mediaSession.setActionHandler(a, fn); } catch (_) {} };
+  set('play', () => { if (audio.paused) resumeFromUser(); });
+  set('pause', () => pauseFromUser());
+  set('stop', () => pauseFromUser());
+  if (isLive) {
+    set('nexttrack', null); set('previoustrack', null);
+    set('seekbackward', null); set('seekforward', null); set('seekto', null);
+  } else {
+    set('nexttrack', () => { chrome.runtime.sendMessage({ to: 'bg', cmd: 'nextSurah' }).catch(() => {}); });
+    set('previoustrack', () => { chrome.runtime.sendMessage({ to: 'bg', cmd: 'prevSurah' }).catch(() => {}); });
+    set('seekbackward', (d) => { seekBy(-((d && d.seekOffset) || 15)); });
+    set('seekforward', (d) => { seekBy((d && d.seekOffset) || 15); });
+    set('seekto', (d) => {
+      if (!d || !isFinite(d.seekTime)) return;
+      if (isFinite(audio.duration) && audio.duration > 0) {
+        audio.currentTime = Math.max(0, Math.min(audio.duration, d.seekTime));
+        syncAyah(); report('time');
+      }
+    });
+  }
+}
+function seekBy(delta) {
+  if (isLive) return;
+  audio.currentTime = Math.max(0, Math.min(audio.duration || 1e9, (audio.currentTime || 0) + delta));
+  syncAyah(); report('time');
+}
+
+// True from the moment the user deliberately pauses until they start/resume
+// playback again. Every deliberate-pause path funnels through pauseFromUser():
+// the popup/background 'pause'/'toggle' commands, the OS media widget, and the
+// keyboard's hardware pause key (both routed to our 'pause' action handler
+// above). The live stall-recovery (reconnectRadio) must never override a
+// deliberate pause — the events that follow one (buffer drain, the server
+// closing the now-idle connection) look identical to a genuinely dropped
+// stream, and before this guard they silently resumed playback seconds after
+// the user paused.
+let userPaused = false;
+function pauseFromUser() {
+  userPaused = true;
+  if (isLive) cancelRadioReconnect();
+  audio.pause();
+}
+function resumeFromUser() {
+  userPaused = false;
+  // A live resume reopens a FRESH connection: the paused buffer holds audio
+  // from before the pause, so resuming it would play stale "live" radio and
+  // then stall into the reconnect path anyway. Jump straight to the broadcast.
+  if (isLive) { reopenRadioFresh(); return; }
+  if (audio.src) safePlay();
+}
+// Deliberate live start/resume: tear down whatever connection state is left and
+// open a brand-new stream request (cache-buster forces a fresh connection).
+function reopenRadioFresh() {
+  cancelRadioReconnect();
+  radioReopening = true;
+  status = 'loading'; report('loading');
+  const sep = RADIO_URL.indexOf('?') === -1 ? '?' : '&';
+  audio.src = RADIO_URL + sep + '_r=' + (++loadToken);
+  audio.load();
+  status = 'ready';
+  audio.play()
+    .then(() => { radioReopening = false; report('play'); })
+    .catch(() => { radioReopening = false; reconnectRadio(); });
+}
 
 // Live-stream stall recovery. A long-running live <audio> connection routinely drops
 // (server idle-timeout, network blip, buffer underrun) after a minute or two. When it
@@ -68,6 +173,7 @@ function cancelRadioReconnect() {
 // browser opens a brand-new request instead of resuming the dead/exhausted connection.
 function reconnectRadio() {
   if (!isLive) return;
+  if (userPaused) return;  // a deliberate pause is not a dropped stream — stay paused
   if (radioReconnectTimer || radioReopening) return;  // a reconnect is already in flight
   if (radioReconnectTries >= RADIO_MAX_RECONNECT) { status = 'error'; report('error'); return; }
   radioReconnectTries += 1;
@@ -88,6 +194,7 @@ function reconnectRadio() {
 }
 
 function report(evt) {
+  setPlaybackState();   // keep the OS media widget's play/pause glyph in sync
   chrome.runtime.sendMessage({
     to: 'bg', evt,
     snapshot: {
@@ -165,7 +272,9 @@ function safePlay() {
 // no seekable duration — just point <audio> at the stream and play.
 async function loadRadio() {
   cancelRetry(); cancelRadioReconnect(); ++loadToken;   // fresh start: drop any pending reconnect
+  userPaused = false;
   status = 'loading'; curAyahKey = null; timings = []; isLive = true; setObjectUrl(null); report('loading');
+  setMediaMetadata(); applyMediaActions();
   try {
     audio.src = RADIO_URL;
     status = 'ready';
@@ -188,7 +297,9 @@ async function loadLocal(uploadId) {
   // slower-resolving load would overwrite audio.src and we'd play the wrong file.
   cancelRetry(); cancelRadioReconnect();
   const token = ++loadToken;   // a local blob load isn't a network op — no retry plan
+  userPaused = false;
   status = 'loading'; curAyahKey = null; timings = []; isLive = false; report('loading');
+  setMediaMetadata(); applyMediaActions();
   try {
     if (typeof TelawatDB === 'undefined') throw new Error('TelawatDB unavailable');
     const rec = await TelawatDB.getUpload(uploadId);
@@ -212,12 +323,14 @@ async function loadAndPlay(reciterId, surahNum) {
   // retry budget. retryLast captures how to re-attempt THIS exact source.
   cancelRetry(); cancelRadioReconnect();
   const token = ++loadToken;
+  userPaused = false;
   retryCount = 0;
   retryLast = () => attempt(token);
 
   async function attempt(tk) {
     if (tk !== loadToken) return;             // user switched sources mid-retry
     status = 'loading'; curAyahKey = null; timings = []; isLive = false; setObjectUrl(null); report('loading');
+    setMediaMetadata(); applyMediaActions();
     try {
       const override = URL_OVERRIDES[reciterId];
       let src;
@@ -267,20 +380,24 @@ chrome.runtime.onMessage.addListener((msg) => {
   if (typeof msg.volume === 'number' && isFinite(msg.volume)) {
     audio.volume = Math.max(0, Math.min(1, msg.volume));
   }
+  // Source commands carry localized display strings for the OS media controls.
+  if (msg.cmd === 'radio' || msg.cmd === 'play') currentMeta = msg.meta || null;
   switch (msg.cmd) {
     case 'setVolume': break;   // volume already applied above; nothing else to do
     case 'radio': loadRadio(); break;
     case 'play': loadAndPlay(msg.reciterId, msg.surahNum); break;
+    // Deliberate pause/resume funnel through the shared user-intent helpers so
+    // every path (popup UI, sleep timer, hardware keys, OS media widget) gets the
+    // same treatment: pause disarms the live auto-reconnect, resume reopens a
+    // fresh live connection instead of playing the stale pre-pause buffer.
     case 'toggle':
-      if (audio.paused) { if (audio.src) safePlay(); }
-      else { if (isLive) cancelRadioReconnect(); audio.pause(); }   // user pause cancels any queued live reconnect
+      if (audio.paused) { if (isLive || audio.src) resumeFromUser(); }
+      else pauseFromUser();
       break;
-    case 'pause': if (isLive) cancelRadioReconnect(); audio.pause(); break;
-    case 'resume': if (audio.src) safePlay(); break;
+    case 'pause': pauseFromUser(); break;
+    case 'resume': if (audio.paused && (isLive || audio.src)) resumeFromUser(); break;
     case 'skip':
-      if (isLive) break;   // a live stream isn't seekable
-      audio.currentTime = Math.max(0, Math.min(audio.duration || 1e9, (audio.currentTime || 0) + msg.delta));
-      syncAyah(); report('time');
+      seekBy(msg.delta);
       break;
     case 'seek':
       if (isLive) break;   // a live stream isn't seekable
@@ -292,3 +409,7 @@ chrome.runtime.onMessage.addListener((msg) => {
     case 'restart': audio.currentTime = 0; safePlay(); break;
   }
 });
+
+// Own the media-session actions from the start, so the very first hardware
+// play/pause keypress already routes through our handlers.
+applyMediaActions();
