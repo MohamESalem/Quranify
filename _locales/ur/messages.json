@@ -1,0 +1,9 @@
+{
+  "appName": { "message": "Quranify - قرآن پلیئر، تلاوت اور ریڈیو" },
+  "appDesc": { "message": "40 سے زائد قاریوں کی تلاوت، براہِ راست قرآن ریڈیو، آیات کے تراجم، اور براؤزنگ کے دوران بلاتعطل پس منظر پلے بیک۔" },
+  "cmdVolumeUp": { "message": "آواز بڑھائیں" },
+  "cmdVolumeDown": { "message": "آواز کم کریں" },
+  "cmdToggleMute": { "message": "آواز بند / کھولیں" },
+  "cmdNextTrack": { "message": "اگلی سورت / ٹریک" },
+  "cmdPrevTrack": { "message": "پچھلی سورت / ٹریک" }
+}

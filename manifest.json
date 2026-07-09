@@ -1,8 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "Quranify - Quran Player, Recitation & Radio",
-  "version": "2.2.3",
-  "description": "Listen to Quran from 40+ reciters, live Quran radio, verse translations, and uninterrupted background playback while browsing.",
+  "name": "__MSG_appName__",
+  "version": "2.3.0",
+  "description": "__MSG_appDesc__",
+  "default_locale": "en",
   "action": {
     "default_popup": "popup.html",
     "default_title": "Quranify",
@@ -23,21 +24,21 @@
   "commands": {
     "volume-up": {
       "suggested_key": { "default": "Alt+Shift+Up" },
-      "description": "Volume up"
+      "description": "__MSG_cmdVolumeUp__"
     },
     "volume-down": {
       "suggested_key": { "default": "Alt+Shift+Down" },
-      "description": "Volume down"
+      "description": "__MSG_cmdVolumeDown__"
     },
     "toggle-mute": {
       "suggested_key": { "default": "Alt+Shift+M" },
-      "description": "Mute / unmute"
+      "description": "__MSG_cmdToggleMute__"
     },
     "next-track": {
-      "description": "Next surah / track"
+      "description": "__MSG_cmdNextTrack__"
     },
     "prev-track": {
-      "description": "Previous surah / track"
+      "description": "__MSG_cmdPrevTrack__"
     }
   },
   "content_security_policy": {
