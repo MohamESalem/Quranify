@@ -354,6 +354,47 @@ function advancePlaylist(dir) {
   return true;
 }
 
+// What will play after the current track ends — surfaced on the popup's player
+// as the "Up next" chip. Mirrors handleEnded()'s decision tree exactly, so the
+// chip never promises something auto-advance won't do: nothing for live radio,
+// a pending end-of-surah sleep, repeat-one, or when autoplay/repeat-all is off;
+// the next playlist item in playlist mode; else the next surah in the active
+// order (the shuffled permutation when shuffle is on). Titles come from the
+// popup-pushed localized surah names (or the playlist items' own strings).
+function upNextMeta() {
+  if (snapshot.isLive || snapshot.status === 'error') return null;
+  if (sleepEndOfSurah) return null;
+  if (settings.repeat === 'one') return null;
+  if (!(settings.repeat === 'all' || settings.autoplay)) return null;
+  if (playlist && playlist.length) {
+    const it = playlistItemAt(playlistIndex + 1);
+    return it ? { title: it.title || ('Surah ' + it.surahNum) } : null;
+  }
+  if (isLocalId(snapshot.reciterId)) return null;   // lone upload: nothing follows
+  const n = adjacentSurahNum(1);
+  return { title: surahNames[String(n)] || ('Surah ' + n) };
+}
+
+// Toolbar badge: a small mark on the extension icon while audio is actually
+// playing (▶ on the brand green; a red ● for the live radio), cleared when
+// paused/stopped — so playback state is visible without opening the popup.
+function updateBadge() {
+  if (!(chrome.action && chrome.action.setBadgeText)) return;
+  const playing = snapshot.playing && snapshot.status !== 'error';
+  try {
+    chrome.action.setBadgeText({ text: playing ? (snapshot.isLive ? '●' : '▶') : '' });
+    if (playing) {
+      chrome.action.setBadgeBackgroundColor({ color: snapshot.isLive ? '#c0473c' : '#2f8f5e' });
+      if (chrome.action.setBadgeTextColor) chrome.action.setBadgeTextColor({ color: '#ffffff' });
+    }
+  } catch (_) {}
+}
+// The badge text persists across browser restarts, but playback doesn't —
+// refresh it from the (fresh, not-playing) snapshot so a stale ▶ never survives
+// a relaunch or an update.
+if (chrome.runtime.onStartup) chrome.runtime.onStartup.addListener(updateBadge);
+if (chrome.runtime.onInstalled) chrome.runtime.onInstalled.addListener(updateBadge);
+
 function handleEnded() {
   // If the track ended before settings were restored (a cold-started worker woken by
   // this very 'ended' event, with the popup closed), our repeat/shuffle/autoplay are
@@ -422,6 +463,8 @@ async function sendToOffscreen(msg) {
 }
 
 function broadcast() {
+  snapshot.upNext = upNextMeta();   // keep the player's "Up next" chip honest
+  updateBadge();
   chrome.runtime.sendMessage({ channel: 'playback', snapshot }).catch(() => {});
 }
 
@@ -455,14 +498,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     case 'getState':
       // On a cold-started worker the stored volume may still be loading — answer
       // after the rehydrate so the popup never boots showing the default volume.
-      if (hydrating) { hydrating.then(() => sendResponse(snapshot)); return true; }
+      if (hydrating) { hydrating.then(() => { snapshot.upNext = upNextMeta(); sendResponse(snapshot); }); return true; }
+      snapshot.upNext = upNextMeta();
       sendResponse(snapshot);
       return true;
     case 'settings':
       ingestSettings(msg);
+      broadcast();   // repeat/shuffle/autoplay change what's "up next" — refresh the chip
       return false;
     case 'setSleep':
       applySleep(typeof msg.sleepMin === 'number' ? msg.sleepMin : 0);
+      broadcast();   // "end of surah" suppresses the "up next" chip
       return false;
     case 'setVolume':
       setVolume(typeof msg.value === 'number' ? msg.value : 1);

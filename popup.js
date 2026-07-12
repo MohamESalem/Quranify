@@ -26,7 +26,10 @@
 // swapping one hue — the personalization "accent color" setting.
 const THEMES = {
   dark: { bg: '#11171a', panel: '#1a2225', panel2: '#212b2e', line: '#273337', line2: '#2f3c40', text: '#e9f0ea', sub: '#9aa8a0', faint: '#7d8b83', label: '#7f8e86', chipBg: '#1f292c', chipBorder: '#33433f', track: '#33433f', shadow: 'rgba(0,0,0,0.45)' },
-  light: { bg: '#f7f9f7', panel: '#ffffff', panel2: '#ffffff', line: '#ebeeea', line2: '#e6eae4', text: '#243029', sub: '#67726b', faint: '#8a938c', label: '#97a09a', chipBg: '#ffffff', chipBorder: '#dde2dc', track: '#dadfd9', shadow: 'rgba(40,60,48,0.10)' }
+  // Light-theme greys are tuned for WCAG AA on the white panels: sub 6.0:1,
+  // faint 4.7:1, label 4.0:1 (bold uppercase micro-headings). The older, paler
+  // values (#8a938c / #97a09a) sat near 3:1 and washed out at 11–12px.
+  light: { bg: '#f7f9f7', panel: '#ffffff', panel2: '#ffffff', line: '#e6eae4', line2: '#dee3dd', text: '#243029', sub: '#586660', faint: '#697671', label: '#75827a', chipBg: '#ffffff', chipBorder: '#d5dcd4', track: '#c9d1c8', shadow: 'rgba(40,60,48,0.12)' }
 };
 // Selectable accent palettes. Each provides a dark + light variant of the accent
 // tokens. `grad` is a two-stop [from,to] used to build vivid brand gradients on
@@ -541,7 +544,7 @@ const chapterByNum = (num) => chapters.find((c) => c.num === String(num));
 /* ----------------------------------------------------------------------------
  * Persistence
  * -------------------------------------------------------------------------- */
-const PERSIST_KEYS = ['theme', 'accent', 'autoplay', 'showTranslation', 'verseLang', 'appLang', 'repeat', 'shuffle', 'playOrder', 'sleepMin', 'reciterId', 'surahNum', 'favorites', 'playlists', 'hasPlayed', 'lastRadio', 'recentReciters', 'recentSurahs', 'streakCelebrated'];
+const PERSIST_KEYS = ['theme', 'accent', 'autoplay', 'showTranslation', 'verseLang', 'appLang', 'repeat', 'shuffle', 'playOrder', 'sleepMin', 'reciterId', 'surahNum', 'favorites', 'playlists', 'hasPlayed', 'lastRadio', 'recentReciters', 'recentSurahs', 'streakCelebrated', 'kahfDismissedOn'];
 const STORE_KEY = 'quranExtState';
 const hasChromeStore = typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local;
 function loadPersisted() {
@@ -628,7 +631,16 @@ const state = {
   // above). Set when a surah row is tapped; consumed when a reciter is chosen.
   pickSurahNum: null,
   pickReciterSearch: '',
-  toast: ''
+  // What the background will play after the current track ({title} or null) —
+  // mirrored from snapshots for the player's "Up next" chip. Transient.
+  upNext: null,
+  // The local day ('YYYY-MM-DD') on which the Friday Al-Kahf card was dismissed,
+  // so a dismissal hides it for THAT Friday only and it returns the next week.
+  kahfDismissedOn: '',
+  toast: '',
+  // Optional undo callback rendered as an inline "Undo" action on the toast
+  // (reversible removals). Transient — never persisted.
+  toastUndo: null
 };
 let toastTimer = null;
 
@@ -673,6 +685,14 @@ function applySnapshot(s) {
     patchVolume();
   }
   if (typeof s.prevVolume === 'number' && s.prevVolume > 0) state.prevVolume = s.prevVolume;
+  // A cold-started worker that has never loaded a source reports 'idle' (e.g.
+  // echoing a settings push at boot). It carries no playback truth — applying it
+  // would overwrite the popup's persisted last-played reciter/surah with defaults.
+  if (s.status === 'idle' && !s.playing) return;
+  // Mirror what plays next (for the player's "Up next" chip) and patch in place
+  // when it changes — including settings-only broadcasts (shuffle/repeat flips).
+  const upNextChanged = ((s.upNext && s.upNext.title) || '') !== ((state.upNext && state.upNext.title) || '');
+  state.upNext = s.upNext || null;
   const surahChanged = String(s.surahNum) !== state.surahNum;
   const reciterChanged = s.reciterId !== state.reciterId;
   const statusChanged = s.status !== state.status;
@@ -721,6 +741,7 @@ function applySnapshot(s) {
     if (statusChanged || surahChanged || reciterChanged) renderSeekEnabled();
     if (ayahChanged || surahChanged || reciterChanged || statusChanged) patchAyahCard();
     if (reciterChanged || surahChanged) patchPlayerHeader();
+    if (upNextChanged) patchUpNext();
   } else if (state.screen === 'home') {
     patchHomeLastPlayed();
     // Keep today's bead filling while listening on home (throttled to ~20s inside).
@@ -742,11 +763,17 @@ function surahName() { const c = chapterByNum(state.surahNum); return c ? chapte
 function stripHtml(s) { return String(s).replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').trim(); }
 async function fetchJSON(u) { const r = await fetch(u); if (!r.ok) throw new Error('http ' + r.status); return r.json(); }
 
-function flash(msg) {
+function flash(msg) { showToast(msg, null); }
+// Toast with an inline Undo action — used for reversible removals (a playlist
+// entry, a whole playlist) so they're one tap instead of a confirm sheet, and a
+// mistaken tap is recoverable. Undo toasts linger longer than plain ones.
+function flashUndo(msg, onUndo) { showToast(msg, onUndo); }
+function showToast(msg, onUndo) {
   state.toast = msg;
+  state.toastUndo = onUndo || null;
   patchToast();
   if (toastTimer) clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { state.toast = ''; patchToast(); }, 2200);
+  toastTimer = setTimeout(() => { state.toast = ''; state.toastUndo = null; patchToast(); }, onUndo ? 5200 : 2200);
 }
 
 // Small DOM builder.
@@ -1844,6 +1871,48 @@ function homeQuickActions() {
 }
 
 /* ----------------------------------------------------------------------------
+ * Friday Surah Al-Kahf card — reading Al-Kahf on Jumu'ah is an established
+ * Sunnah, so on Fridays home offers it as a one-tap play with the user's own
+ * reciter. Dismissible per-Friday: the X hides it for that day only, and it
+ * returns the following week (kahfDismissedOn stores the dismissal's day key).
+ * -------------------------------------------------------------------------- */
+function fridayKahfVisible() {
+  if (new Date().getDay() !== 5) return false;   // 5 = Friday
+  return state.kahfDismissedOn !== streakDayKey(0);
+}
+// Play Al-Kahf with the reciter the user already listens to (falling back to
+// the default when the current source is a local upload, which has no catalog).
+function playKahf() {
+  const rid = isLocalId(state.reciterId) ? 7 : state.reciterId;   // 7 = the app's default reciter
+  play({ reciterId: rid, surahNum: '18' });
+}
+function fridayKahfNode() {
+  const c = T(), t = L();
+  const ch = chapterByNum('18') || { num: '18', name: 'Al-Kahf', arabic: 'الكهف' };
+  const card = el('div', `position:relative;overflow:hidden;display:flex;align-items:center;gap:11px;margin:0 0 8px;padding:12px 13px;border-radius:16px;background:${geoTileBg()}, ${heroGradient()};border:1px solid ${c.line2};box-shadow:${cardShadow()};cursor:pointer;`, { onClick: playKahf });
+  card.classList.add('hoverable');
+  card.appendChild(heroOrnament(c.accentText));
+  card.appendChild(surahMedallion(18, 44));
+  const mid = el('div', 'flex:1;min-width:0;');
+  const titleRow = el('div', 'display:flex;align-items:center;gap:8px;min-width:0;');
+  titleRow.appendChild(el('div', `font-size:14px;font-weight:700;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;`, { text: t.surahLabel(chapterName(ch)) }));
+  titleRow.appendChild(el('span', `flex:none;padding:2px 8px;border-radius:20px;background:${c.accent};color:#fff;font-size:9.5px;font-weight:700;letter-spacing:0.4px;`, { text: t.kahfBadge }));
+  mid.appendChild(titleRow);
+  mid.appendChild(el('div', `font-size:11.5px;color:${c.sub};margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: t.kahfSub }));
+  card.appendChild(mid);
+  const btn = el('div', `width:38px;height:38px;border-radius:50%;background:${c.accent};display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer;box-shadow:0 4px 12px -3px ${c.glow};`, { onClick: playKahf });
+  btn.classList.add('hoverable', 'qplay');
+  btn.appendChild(svg(ICON.playWhite(15)));
+  card.appendChild(btn);
+  // Dismiss for THIS Friday only — removes the card in place, no rebuild.
+  const x = el('div', `width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer;color:${c.faint};`, { title: t.kahfHide, onClick: () => { state.kahfDismissedOn = streakDayKey(0); savePersisted(); card.remove(); } });
+  x.classList.add('hoverable');
+  x.appendChild(svg(ICON.close));
+  card.appendChild(x);
+  return card;
+}
+
+/* ----------------------------------------------------------------------------
  * Listening streak. Data: seconds listened per local day, tracked by the
  * BACKGROUND (audio plays with the popup closed) and persisted in
  * chrome.storage.local — survives browser restarts, laptop sleep and extension
@@ -2067,6 +2136,9 @@ function homeScreen() {
   scroll.appendChild(streakStripNode());
   refreshListenLog(true);
 
+  // Friday-only: the Surah Al-Kahf suggestion card (see fridayKahfNode).
+  if (fridayKahfVisible()) scroll.appendChild(fridayKahfNode());
+
   // Quick-action tiles — a 2×2 grid of the main destinations (Browse, Live radio,
   // Favorites, My Telawat) right at the top, so every primary place the user might
   // want is one tap away from home (the footer only fits three). Favorites in
@@ -2149,6 +2221,27 @@ function kofiButton(margin) {
   wrap.appendChild(btn);
   wrap.appendChild(el('div', `font-size:11.5px;line-height:1.4;color:${c.faint};text-align:center;max-width:280px;`, { text: t.kofiNote }));
   wrap.appendChild(el('div', `font-size:10px;line-height:1.4;color:${c.faint};text-align:center;max-width:280px;`, { text: t.suggestNote }));
+  // Contact email — clicking the line copies the address.
+  // dir=ltr keeps the address readable when the app language is RTL.
+  const copyEmail = () => {
+    (navigator.clipboard && navigator.clipboard.writeText
+      ? navigator.clipboard.writeText(CONTACT_EMAIL)
+      : Promise.reject()
+    ).catch(() => {
+      const ta = el('textarea'); ta.value = CONTACT_EMAIL;
+      document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); } catch (_) {}
+      ta.remove();
+    }).then(() => flash(t.emailCopied));
+  };
+  const emailRow = el('div',
+    `display:flex;align-items:center;gap:5px;direction:ltr;margin-top:-4px;cursor:pointer;color:${c.sub};`,
+    { dir: 'ltr', title: t.copyEmail, onClick: copyEmail });
+  emailRow.appendChild(el('span', 'font-size:10.5px;font-weight:500;', { text: CONTACT_EMAIL }));
+  const copyIcon = el('span', `display:flex;color:${c.faint};`);
+  copyIcon.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+  emailRow.appendChild(copyIcon);
+  wrap.appendChild(emailRow);
   return wrap;
 }
 
@@ -2179,7 +2272,7 @@ function patchHomeLastPlayed() {
   updateAvatarArt(refs.homeAvatar, reciterIndex(state.reciterId), reciterInitials());
 }
 
-function headerSimple(title, onBack) {
+function headerSimple(title, onBack, actions) {
   const c = T(), t = L();
   // Design system v2 header: bigger, heavier title with a faint accent wash and a
   // tactile bordered back chip. No close-X — the persistent tab bar's Home tab is
@@ -2189,7 +2282,17 @@ function headerSimple(title, onBack) {
   const back = el('div', `width:36px;height:36px;border-radius:12px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.accentText};background:${c.accentSoft};border:1px solid ${c.line2};flex:none;`, { title: t.tipBack, onClick: onBack }); back.classList.add('hoverable'); back.appendChild(svg(ICON.back(t.rtl)));
   head.appendChild(back);
   head.appendChild(el('div', `flex:1;font-size:18.5px;font-weight:800;letter-spacing:-0.3px;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: title }));
+  (actions || []).forEach((a) => head.appendChild(a));
   return head;
+}
+
+// A right-side icon action chip for headerSimple — same bordered-chip look as the
+// back button so header actions read as one family across screens.
+function headerActionChip(iconNode, tip, onClick) {
+  const c = T();
+  const chip = el('div', `width:36px;height:36px;border-radius:12px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.sub};background:${c.accentSoft};border:1px solid ${c.line2};flex:none;`, { title: tip, onClick });
+  chip.classList.add('hoverable'); chip.appendChild(iconNode);
+  return chip;
 }
 
 // A header that supports a multi-select mode: normally shows back + title + a
@@ -2246,13 +2349,7 @@ function updateSelectBar() {
 function browseScreen() {
   const c = T(), t = L();
   const root = el('div', 'display:flex;flex-direction:column;min-height:0;height:100%;');
-  // brand header w/ back+close
-  const head = el('div', 'display:flex;align-items:center;gap:12px;padding:16px 16px 14px;');
-  const back = el('div', `width:34px;height:34px;border-radius:9px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.sub};`, { title: t.tipBack, onClick: () => go('home') }); back.classList.add('hoverable'); back.appendChild(svg(ICON.back(t.rtl)));
-  head.appendChild(back); head.appendChild(frag(APP_LOGO(36, 10)).firstChild);
-  const ht = el('div', 'flex:1;'); ht.appendChild(el('div', `font-size:17px;font-weight:700;color:${c.text};`, { text: 'Quranify' })); ht.appendChild(el('div', `font-size:12px;color:${c.faint};`, { text: t.subtitle })); head.appendChild(ht);
-  const close = el('div', `width:34px;height:34px;border-radius:9px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.faint};`, { title: t.tipClose, onClick: () => go('home') }); close.classList.add('hoverable'); close.appendChild(svg(ICON.close)); head.appendChild(close);
-  root.appendChild(head);
+  root.appendChild(headerSimple(t.browse, () => go('home')));
 
   const tabs = el('div', `display:flex;padding:0 16px;border-bottom:1px solid ${c.line};`);
   const tabR = el('div', `flex:1;text-align:center;padding:12px 0 13px;font-size:14.5px;font-weight:600;cursor:pointer;color:${state.tab === 'reciters' ? c.accentText : c.label};border-bottom:2.5px solid ${state.tab === 'reciters' ? c.accentText : 'transparent'};`, { text: t.reciters, onClick: () => { state.tab = 'reciters'; state.search = ''; buildScreen(); } });
@@ -2292,7 +2389,9 @@ function catChipRow() {
   wrap.style.scrollbarWidth = 'none';
   const mkChip = (key, label) => {
     const active = state.browseCat === key;
-    const chip = el('div', `flex:none;padding:7px 14px;border-radius:18px;font-size:12.5px;font-weight:600;cursor:pointer;white-space:nowrap;border:1.5px solid ${active ? c.accentText : c.chipBorder};color:${active ? (state.theme === 'dark' ? '#fff' : c.accentText) : c.sub};background:${active ? c.accent : c.chipBg};`, { text: label, onClick: () => { state.browseCat = key; refs.catChips && refreshCatChips(); patchBrowseList(); } });
+    // Active chip is always white-on-accent: the light theme's accents are dark
+    // enough for white, and its accentText on the accent fill was near-invisible.
+    const chip = el('div', `flex:none;padding:7px 14px;border-radius:18px;font-size:12.5px;font-weight:600;cursor:pointer;white-space:nowrap;border:1.5px solid ${active ? c.accentText : c.chipBorder};color:${active ? '#fff' : c.sub};background:${active ? c.accent : c.chipBg};`, { text: label, onClick: () => { state.browseCat = key; refs.catChips && refreshCatChips(); patchBrowseList(); } });
     chip.classList.add('qchip');
     return chip;
   };
@@ -2309,7 +2408,7 @@ function refreshCatChips() {
   Array.from(wrap.children).forEach((chip, i) => {
     const active = state.browseCat === keys[i];
     chip.style.border = `1.5px solid ${active ? c.accentText : c.chipBorder}`;
-    chip.style.color = active ? (state.theme === 'dark' ? '#fff' : c.accentText) : c.sub;
+    chip.style.color = active ? '#fff' : c.sub;
     chip.style.background = active ? c.accent : c.chipBg;
   });
 }
@@ -2504,7 +2603,7 @@ function playlistsScreen() {
   }
 
   // New playlist — creates an empty list and opens it.
-  const add = el('div', `display:flex;align-items:center;gap:13px;margin-top:8px;padding:14px 12px;border-radius:14px;border:1.5px dashed ${c.accent};color:${c.accentText};cursor:pointer;`, { onClick: () => {
+  const add = el('div', `display:flex;align-items:center;gap:13px;margin-top:8px;padding:14px 12px;border-radius:16px;background:${c.accentSoft};border:1.5px dashed ${c.accent};color:${c.accentText};cursor:pointer;`, { onClick: () => {
     promptSheet({ title: t.createPlaylist, placeholder: t.playlistNamePlaceholder, onSubmit: (name) => { const p = createPlaylist(name); flash(t.playlistCreated(p.name)); go('playlistDetail', { openPlaylist: p.id }); } });
   }});
   add.classList.add('hoverable');
@@ -2517,15 +2616,64 @@ function playlistsScreen() {
   return root;
 }
 
-// One hub row representing a whole playlist (not an entry). Shows a stack of the
-// first few cover initials, name, count, and a chevron. Tapping opens detail.
+// Stable avatar-palette index for any entry, so mosaic cells keep the same
+// colours as the avatars of what's inside. Built-ins reuse the reciter's global
+// index; local uploads hash their id into the same palette.
+function entryGradIndex(e) {
+  if (e.kind !== 'local') return reciterIndex(e.reciterId);
+  let h = 0; const s = String(e.uploadId);
+  for (let i = 0; i < s.length; i++) h = (h + s.charCodeAt(i) * (i + 1)) % 997;
+  return h;
+}
+// Mosaic cover for a playlist: a squircle composed of the two-tone gradients of
+// its first entries (full / split / 2×2 as the list grows), overlaid with the
+// same interlaced 8-point-star ornament as the reciter avatars — each playlist
+// gets distinctive Islamic-geometric cover art with zero user effort. An empty
+// playlist keeps the plain glyph tile.
+function playlistCoverNode(id, size) {
+  const c = T();
+  const rad = Math.round(size * 0.28);
+  const items = (playlistItems(id) || []).filter((e) => e.kind !== 'local' || uploadById(e.uploadId));
+  const wrap = el('div', `position:relative;width:${size}px;height:${size}px;border-radius:${rad}px;overflow:hidden;flex:none;background:${c.accentSoft};`);
+  if (!items.length) {
+    wrap.style.display = 'flex'; wrap.style.alignItems = 'center'; wrap.style.justifyContent = 'center';
+    wrap.style.color = c.accentText;
+    wrap.appendChild(svg(ICON.playlist(Math.round(size * 0.5))));
+    return wrap;
+  }
+  const cells = items.slice(0, 4);
+  const grid = el('div', 'position:absolute;inset:0;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;');
+  cells.forEach((e, i) => {
+    const cell = el('div', `background:${avatarGrad(entryGradIndex(e))};`);
+    if (cells.length === 1) cell.style.gridArea = '1 / 1 / 3 / 3';                       // one entry fills the tile
+    else if (cells.length === 2) cell.style.gridArea = i === 0 ? '1 / 1 / 3 / 2' : '1 / 2 / 3 / 3'; // two vertical halves
+    else if (cells.length === 3 && i === 2) cell.style.gridArea = '2 / 1 / 3 / 3';       // third spans the bottom
+    grid.appendChild(cell);
+  });
+  wrap.appendChild(grid);
+  // One star rosette across the whole tile (not per cell) so the mosaic reads as
+  // a single composed cover, plus the avatars' soft top-light sheen.
+  const orn = el('div', 'position:absolute;inset:0;pointer-events:none;'); orn.innerHTML = AVATAR_STAR;
+  wrap.appendChild(orn);
+  wrap.appendChild(el('div', 'position:absolute;inset:0;pointer-events:none;background:radial-gradient(circle at 32% 26%, rgba(255,255,255,0.16), transparent 60%);'));
+  return wrap;
+}
+
+// One hub row representing a whole playlist (not an entry). Shows the mosaic
+// cover, name, count, and a chevron. Tapping opens detail.
 function playlistHubRow(id, isFav) {
   const c = T(), t = L();
   const count = playlistCount(id);
   const row = el('div', `display:flex;align-items:center;gap:13px;padding:11px 12px;margin-bottom:4px;border-radius:14px;cursor:pointer;background:${isFav ? c.accentSoft : c.panel2};border:1px solid ${isFav ? c.line2 : c.line};`, { onClick: () => go('playlistDetail', { openPlaylist: id }) });
   row.classList.add('hoverable', 'qrow');
-  const tile = el('div', `width:46px;height:46px;border-radius:13px;background:${isFav ? c.accent : c.accentSoft};display:flex;align-items:center;justify-content:center;color:${isFav ? '#fff' : c.accentText};flex:none;`);
-  tile.appendChild(svg(isFav ? ICON.heartFill(22) : ICON.playlist(23)));
+  // Favorites keeps its signature heart tile; user playlists get the mosaic.
+  let tile;
+  if (isFav) {
+    tile = el('div', `width:46px;height:46px;border-radius:13px;background:${c.accent};display:flex;align-items:center;justify-content:center;color:#fff;flex:none;`);
+    tile.appendChild(svg(ICON.heartFill(22)));
+  } else {
+    tile = playlistCoverNode(id, 46);
+  }
   row.appendChild(tile);
   const mid = el('div', 'flex:1;min-width:0;');
   mid.appendChild(el('div', `font-size:15px;font-weight:700;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: playlistName(id) }));
@@ -2565,7 +2713,23 @@ function playlistEntryRow(id, f, idx) {
   row.appendChild(mid);
   // Remove control. Favorites uses the filled heart (unfavorite); user playlists
   // use a subtle minus/trash so it reads as "remove from THIS list" (not delete).
-  const rm = el('div', `width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer;color:${isFav ? c.accent : c.sub};`, { title: isFav ? t.tipUnfavorite : t.removeFromPlaylist, onClick: (e) => { e.stopPropagation(); removeEntryFromPlaylist(id, f); fillPlaylistDetail(id); } });
+  // Removal is immediate but recoverable: the toast carries an Undo that puts the
+  // entry back at its original position.
+  const rm = el('div', `width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer;color:${isFav ? c.accent : c.sub};`, { title: isFav ? t.tipUnfavorite : t.removeFromPlaylist, onClick: (e) => {
+    e.stopPropagation();
+    const items = playlistItems(id);
+    const at = items ? items.indexOf(f) : -1;
+    if (!removeEntryFromPlaylist(id, f)) return;
+    fillPlaylistDetail(id);
+    flashUndo(t.removedFromList(playlistName(id)), () => {
+      const arr = playlistItems(id);
+      if (!arr || arr.some((x) => sameEntry(x, f))) return;   // list deleted / re-added meanwhile
+      arr.splice(Math.min(Math.max(0, at), arr.length), 0, f);
+      savePlaylists();
+      if (id === FAVORITES_ID && refs.favBtn) patchFavoriteBtn();
+      if ((state.screen === 'playlistDetail' || state.screen === 'favorites') && state.openPlaylist === id) fillPlaylistDetail(id);
+    });
+  }});
   rm.classList.add('hoverable'); rm.appendChild(svg(isFav ? ICON.heartFill(18) : ICON.trash(17)));
   row.appendChild(rm);
   return row;
@@ -2598,22 +2762,32 @@ function playlistDetailScreen() {
   if (!isFav && !playlistById(id)) { state.screen = 'playlists'; return playlistsScreen(); }
   const root = el('div', 'display:flex;flex-direction:column;min-height:0;height:100%;');
 
-  // Header: back to hub, title = playlist name, and (user lists only) a kebab-free
-  // pair of rename/delete actions on the right.
-  const head = el('div', `display:flex;align-items:center;gap:10px;padding:16px 12px 14px;border-bottom:1px solid ${c.line};`);
-  const back = el('div', `width:34px;height:34px;border-radius:9px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.sub};`, { title: t.tipBack, onClick: () => go('playlists') }); back.classList.add('hoverable'); back.appendChild(svg(ICON.back(t.rtl)));
-  head.appendChild(back);
-  head.appendChild(el('div', `flex:1;font-size:17px;font-weight:700;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: playlistName(id) }));
+  // Header: back to hub, title = playlist name, and (user lists only) a pair of
+  // rename/delete action chips on the right. Uses the shared design-v2 header so
+  // the detail screen matches the hub / browse / telawat headers.
+  const actions = [];
   if (!isFav) {
-    const ren = el('div', `width:34px;height:34px;border-radius:9px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.sub};`, { title: t.renamePlaylist, onClick: () => {
+    actions.push(headerActionChip(svg(ICON.pencil(17)), t.renamePlaylist, () => {
       promptSheet({ title: t.renamePlaylist, value: playlistName(id), placeholder: t.playlistName, onSubmit: (v) => { if (v && v.trim()) { renamePlaylist(id, v); flash(t.playlistRenamed); buildScreen(); } } });
-    }}); ren.classList.add('hoverable'); ren.appendChild(svg(ICON.pencil(17))); head.appendChild(ren);
-    const del = el('div', `width:34px;height:34px;border-radius:9px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.sub};`, { title: t.deletePlaylist, onClick: () => {
-      confirmSheet({ title: t.deletePlaylist, message: t.deletePlaylistConfirm(playlistName(id)), confirmLabel: t.delete, danger: true, onConfirm: () => { deletePlaylist(id); flash(t.playlistDeleted); go('playlists'); } });
-    }}); del.classList.add('hoverable'); del.appendChild(svg(ICON.trash(17))); head.appendChild(del);
+    }));
+    // Deleting a playlist is one tap with an Undo toast instead of a confirm
+    // sheet — the list only holds references (its recitations stay in the
+    // library), so recovery-by-undo is both faster and safer than a modal.
+    actions.push(headerActionChip(svg(ICON.trash(17)), t.deletePlaylist, () => {
+      const at = state.playlists.findIndex((p) => p.id === id);
+      const pl = state.playlists[at];
+      if (!pl) return;
+      deletePlaylist(id);
+      go('playlists');
+      flashUndo(t.playlistDeleted, () => {
+        if (state.playlists.some((p) => p.id === pl.id)) return;
+        state.playlists.splice(Math.min(Math.max(0, at), state.playlists.length), 0, pl);
+        savePlaylists();
+        if (state.screen === 'playlists') buildScreen();
+      });
+    }));
   }
-  const close = el('div', `width:34px;height:34px;border-radius:9px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.faint};`, { title: t.tipClose, onClick: () => go('home') }); close.classList.add('hoverable'); close.appendChild(svg(ICON.close)); head.appendChild(close);
-  root.appendChild(head);
+  root.appendChild(headerSimple(playlistName(id), () => go('playlists'), actions));
 
   // "Play all" banner.
   const banner = el('div', `display:flex;align-items:center;gap:12px;margin:12px 16px 6px;padding:12px;border-radius:16px;background:${c.accentSoft};border:1px solid ${c.line2};box-shadow:${cardShadow()};cursor:pointer;`, { onClick: () => playPlaylist(id, 0) });
@@ -2938,6 +3112,24 @@ function playerScreen() {
   top.appendChild(volWrap);
   refs.volBtn = volBtn; refs.volFill = vfill; refs.volKnob = vknob; refs.volPct = vlabel;
 
+  // "Up next" chip — names what the background will play after this track (the
+  // next playlist item or the next surah in the active order), so continuous
+  // playback is announced rather than a surprise. Purely informational: the
+  // next-track transport button is the action, this is just the label. Sits
+  // BELOW the volume row so the primary controls stay above the fold. Hidden
+  // whenever nothing follows (autoplay off, repeat-one, end-of-surah sleep, a
+  // lone upload) — the background computes that truth (snapshot.upNext).
+  refs.upNextWrap = null; refs.upNextName = null;
+  if (!state.isLive) {
+    const un = el('div', `display:${state.upNext ? 'inline-flex' : 'none'};align-items:center;gap:7px;margin:8px auto 0;padding:5px 13px;border-radius:20px;background:${c.chipBg};border:1px solid ${c.line2};max-width:88%;`);
+    const ic = el('span', `display:flex;color:${c.accentText};flex:none;`); ic.appendChild(svg(ICON.nextTrack(13)));
+    un.appendChild(ic);
+    const nm = el('span', `font-size:11.5px;font-weight:600;color:${c.sub};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;`, { text: state.upNext ? t.upNext(state.upNext.title) : '' });
+    un.appendChild(nm);
+    top.appendChild(un);
+    refs.upNextWrap = un; refs.upNextName = nm;
+  }
+
   refs.playBtn = playBtn; refs.seekBar = bar; refs.seekHit = hit; refs.skipBack = sb1; refs.skipFwd = sf1;
   renderPlayButton();   // status-aware (play / pause / loading spinner / retry)
   renderSeekEnabled();  // dim + disable the scrubber + skip buttons until seekable
@@ -2953,7 +3145,9 @@ function playerScreen() {
     fillAyahCard();
   }
 
-  scroll.appendChild(kofiButton('14px 18px 4px'));
+  // Extra bottom margin: the scroll's qfademask dissolves the last 16px into the
+  // pinned tools footer, so the email line needs clearance to stay fully legible.
+  scroll.appendChild(kofiButton('14px 18px 22px'));
 
   // Tools — three pill-cards (Sleep / Repeat / Shuffle). Each shows a clear ON state:
   // an accent-soft fill, accent border and accent text/icon, so what's active reads
@@ -3116,6 +3310,16 @@ function patchPlayerHeader() {
   if (refs.playerNoSync) refs.playerNoSync.style.display = reciterById(state.reciterId).noSync ? 'inline-flex' : 'none';
   patchFavoriteBtn();
 }
+// Show/relabel/hide the "Up next" chip in place from the mirrored snapshot value.
+function patchUpNext() {
+  if (!refs.upNextWrap) return;
+  if (state.upNext && state.upNext.title) {
+    refs.upNextWrap.style.display = 'inline-flex';
+    refs.upNextName.textContent = L().upNext(state.upNext.title);
+  } else {
+    refs.upNextWrap.style.display = 'none';
+  }
+}
 function patchFavoriteBtn() {
   if (!refs.favBtn) return;
   const c = T(), t = L(), fav = isFavoriteCurrent();
@@ -3245,9 +3449,14 @@ function addToPlaylistSheet(entries, opts) {
     const allIn = present === entries.length;
     const row = el('div', `display:flex;align-items:center;gap:13px;padding:11px 12px;border-radius:13px;cursor:pointer;`);
     row.classList.add('hoverable', 'qrow');
-    // Icon tile: heart for favorites, list glyph for playlists.
-    const tile = el('div', `width:40px;height:40px;border-radius:11px;background:${c.accentSoft};display:flex;align-items:center;justify-content:center;color:${c.accentText};flex:none;`);
-    tile.appendChild(svg(isFav ? ICON.heartFill(19) : ICON.playlist(20)));
+    // Tile: heart for favorites, the mosaic cover for playlists (same art as the hub).
+    let tile;
+    if (isFav) {
+      tile = el('div', `width:40px;height:40px;border-radius:11px;background:${c.accentSoft};display:flex;align-items:center;justify-content:center;color:${c.accentText};flex:none;`);
+      tile.appendChild(svg(ICON.heartFill(19)));
+    } else {
+      tile = playlistCoverNode(id, 40);
+    }
     row.appendChild(tile);
     const mid = el('div', 'flex:1;min-width:0;');
     mid.appendChild(el('div', `font-size:14.5px;font-weight:600;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: playlistName(id) }));
@@ -3432,9 +3641,23 @@ function settingsScreen() {
 function patchToast() {
   const node = refs.toast; if (!node) return;
   const c = T();
-  if (!state.toast) { node.style.display = 'none'; node.textContent = ''; return; }
-  node.style.cssText = `position:absolute;bottom:18px;left:50%;transform:translateX(-50%);background:${c.toastBg};color:#fff;font-size:13px;font-weight:500;padding:10px 18px;border-radius:22px;box-shadow:0 8px 22px rgba(0,0,0,0.4);white-space:nowrap;z-index:80;animation:qtoast .25s ease;`;
-  node.textContent = state.toast;
+  if (!state.toast) { node.style.display = 'none'; node.innerHTML = ''; return; }
+  node.style.cssText = `position:absolute;bottom:18px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:11px;max-width:92%;background:${c.toastBg};color:#fff;font-size:13px;font-weight:500;padding:10px 18px;border-radius:22px;box-shadow:0 8px 22px rgba(0,0,0,0.4);white-space:nowrap;z-index:80;animation:qtoast .25s ease;`;
+  node.innerHTML = '';
+  node.appendChild(el('span', 'overflow:hidden;text-overflow:ellipsis;min-width:0;', { text: state.toast }));
+  if (state.toastUndo) {
+    // Hairline divider + a bold Undo action. Tapping runs the stored callback
+    // and drops the toast immediately (the removal is already applied, so undo
+    // simply puts the thing back).
+    node.appendChild(el('span', 'width:1px;align-self:stretch;background:rgba(255,255,255,0.28);flex:none;'));
+    node.appendChild(el('span', 'flex:none;font-weight:800;letter-spacing:0.2px;cursor:pointer;color:#fff;', { text: L().undo, onClick: () => {
+      const fn = state.toastUndo;
+      state.toast = ''; state.toastUndo = null;
+      if (toastTimer) clearTimeout(toastTimer);
+      patchToast();
+      if (fn) fn();
+    }}));
+  }
 }
 
 /* ----------------------------------------------------------------------------
@@ -3504,6 +3727,7 @@ document.addEventListener('keydown', (e) => {
     state.curAyahKey = snap.curAyahKey; state.status = snap.status;
     state.isLive = !!snap.isLive; if (snap.isLive) state.lastRadio = true;
     if (typeof snap.reqId === 'number') lastReqId = snap.reqId;
+    state.upNext = snap.upNext || null;
     state.hasPlayed = true;
     state.screen = 'player';
   }

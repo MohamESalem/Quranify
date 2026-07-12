@@ -2,6 +2,15 @@
  * appLang controls labels/buttons + page direction; the verse-translation language
  * is a separate setting. */
 
+// Single source of truth: the manifest version (guarded for non-extension contexts like tests).
+const APP_VERSION = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.getManifest)
+  ? chrome.runtime.getManifest().version
+  : '';
+const APP_VERSION_LABEL = 'Quranify · version ' + APP_VERSION;
+
+// Shown in the settings support section with a copy button (see kofiButton).
+const CONTACT_EMAIL = 'mohammedelsayedsalem@aucegypt.edu';
+
 const I18N = {
   English: {
     rtl: false,
@@ -53,8 +62,10 @@ const I18N = {
     showTranslation: 'Show translation', showTranslationSub: 'Display meaning under the verse',
     verseLanguage: 'Verse translation',
     kofiNote: 'Your support helps me keep improving this extension ♥',
-    suggestNote: 'Have a suggestion or specific request? Email me at mohammedelsayedsalem@aucegypt.edu',
-    version: 'Quranify · version 2.2.1',
+    suggestNote: 'Have a suggestion or specific request? Email me at',
+    emailCopied: 'Email copied',
+    copyEmail: 'Copy email',
+    version: APP_VERSION_LABEL,
     sleepOff: 'Sleep timer off', sleepStopped: 'Sleep timer: stopped', sleepSet: (l) => 'Sleep timer: ' + l,
     sleepOpts: { Off: 'Off', m10: '10 minutes', m20: '20 minutes', m30: '30 minutes', m45: '45 minutes', endSurah: 'End of surah' },
     repeatOffMsg: 'Repeat off', repeatAllMsg: 'Repeat all', repeatOneMsg: 'Repeat one',
@@ -67,6 +78,10 @@ const I18N = {
     quickStart: 'Quick start', loadingAudio: 'Loading…', loadErrorTitle: 'Couldn’t load audio', loadErrorNote: 'Check your connection and try again.',
     retry: 'Retry', offlineMsg: 'Couldn’t reach the server, check your connection', seekWaitMsg: 'Hang on, still loading',
     radioTitle: 'Holy Quran Radio, Cairo', radioSub: 'Live broadcast', radioBadge: 'NEW', liveLabel: 'LIVE', radioSection: 'Live radio',
+    // Friday Surah Al-Kahf card
+    kahfBadge: 'Friday', kahfSub: 'It is Sunnah to read it every Friday', kahfHide: 'Hide for today',
+    // Up-next chip + undo toasts
+    upNext: (n) => 'Next: ' + n, undo: 'Undo',
     // My Telawat (user-uploaded recitations)
     myTelawat: 'My Telawat',
     telawaIntro: 'Have a recitation we don’t carry? Add your own MP3 file and listen to it right here, with no tabs and no streaming from YouTube.',
@@ -160,8 +175,10 @@ const I18N = {
     showTranslation: 'إظهار الترجمة', showTranslationSub: 'عرض المعنى تحت الآية',
     verseLanguage: 'ترجمة الآيات',
     kofiNote: 'دعمك يساعدني على الاستمرار في تطوير هذا الامتداد ♥',
-    suggestNote: 'لديك اقتراح أو طلب معيّن؟ راسلني على mohammedelsayedsalem@aucegypt.edu',
-    version: 'Quranify · version 2.2.1',
+    suggestNote: 'لديك اقتراح أو طلب معيّن؟ راسلني على',
+    emailCopied: 'تم نسخ البريد الإلكتروني',
+    copyEmail: 'نسخ البريد الإلكتروني',
+    version: APP_VERSION_LABEL,
     sleepOff: 'إيقاف المؤقت', sleepStopped: 'المؤقت: متوقف', sleepSet: (l) => 'مؤقت النوم: ' + l,
     sleepOpts: { Off: 'إيقاف', m10: '١٠ دقائق', m20: '٢٠ دقيقة', m30: '٣٠ دقيقة', m45: '٤٥ دقيقة', endSurah: 'نهاية السورة' },
     repeatOffMsg: 'إيقاف التكرار', repeatAllMsg: 'تكرار الكل', repeatOneMsg: 'تكرار واحد',
@@ -174,6 +191,10 @@ const I18N = {
     quickStart: 'بدء سريع', loadingAudio: 'جارٍ التحميل…', loadErrorTitle: 'تعذّر تحميل الصوت', loadErrorNote: 'تحقّق من اتصالك وحاول مجدداً.',
     retry: 'إعادة المحاولة', offlineMsg: 'تعذّر الوصول إلى الخادم، تحقّق من اتصالك', seekWaitMsg: 'لحظة، ما زال التحميل جارياً',
     radioTitle: 'إذاعة القرآن الكريم من القاهرة', radioSub: 'بث مباشر', radioBadge: 'جديد', liveLabel: 'مباشر', radioSection: 'البث المباشر',
+    // بطاقة سورة الكهف يوم الجمعة
+    kahfBadge: 'الجمعة', kahfSub: 'قراءتها من سنن يوم الجمعة', kahfHide: 'إخفاء لهذا اليوم',
+    // شريحة «التالي» وتنبيه التراجع
+    upNext: (n) => 'التالي: ' + n, undo: 'تراجع',
     // تلاواتي (تلاوات المستخدم المرفوعة)
     myTelawat: 'تلاواتي',
     telawaIntro: 'هل لديك تلاوة غير متوفرة لدينا؟ أضف ملف MP3 الخاص بك واستمع إليه هنا مباشرة، بدون علامات تبويب وبدون بث من يوتيوب.',
@@ -267,8 +288,10 @@ const I18N = {
     showTranslation: 'ترجمہ دکھائیں', showTranslationSub: 'آیت کے نیچے معنی دکھائیں',
     verseLanguage: 'آیت کا ترجمہ',
     kofiNote: 'آپ کا تعاون مجھے اس ایکسٹینشن کو بہتر بنانے میں مدد دیتا ہے ♥',
-    suggestNote: 'کوئی تجویز یا خاص درخواست ہے؟ مجھے mohammedelsayedsalem@aucegypt.edu پر ای میل کریں',
-    version: 'Quranify · version 2.2.1',
+    suggestNote: 'کوئی تجویز یا خاص درخواست ہے؟ مجھے ای میل کریں',
+    emailCopied: 'ای میل کاپی ہو گئی',
+    copyEmail: 'ای میل کاپی کریں',
+    version: APP_VERSION_LABEL,
     sleepOff: 'سلیپ ٹائمر بند', sleepStopped: 'سلیپ ٹائمر: رک گیا', sleepSet: (l) => 'سلیپ ٹائمر: ' + l,
     sleepOpts: { Off: 'بند', m10: '10 منٹ', m20: '20 منٹ', m30: '30 منٹ', m45: '45 منٹ', endSurah: 'سورت کے اختتام پر' },
     repeatOffMsg: 'دہرانا بند', repeatAllMsg: 'سب دہرائیں', repeatOneMsg: 'ایک دہرائیں',
@@ -281,6 +304,10 @@ const I18N = {
     quickStart: 'فوری آغاز', loadingAudio: 'لوڈ ہو رہا ہے…', loadErrorTitle: 'آڈیو لوڈ نہیں ہو سکی', loadErrorNote: 'اپنا کنکشن چیک کریں اور دوبارہ کوشش کریں۔',
     retry: 'دوبارہ کوشش', offlineMsg: 'سرور تک رسائی نہیں، اپنا کنکشن چیک کریں', seekWaitMsg: 'ذرا ٹھہریں، ابھی لوڈ ہو رہا ہے',
     radioTitle: 'قرآن کریم ریڈیو، قاہرہ', radioSub: 'براہِ راست نشریات', radioBadge: 'نیا', liveLabel: 'براہِ راست', radioSection: 'براہِ راست ریڈیو',
+    // جمعہ کو سورۃ الکہف کا کارڈ
+    kahfBadge: 'جمعہ', kahfSub: 'جمعہ کے دن اس کی تلاوت سنت ہے', kahfHide: 'آج کے لیے چھپائیں',
+    // «اگلا» چپ اور واپس کریں ٹوسٹ
+    upNext: (n) => 'اگلا: ' + n, undo: 'واپس کریں',
     // میری تلاوتیں (صارف کی اپ لوڈ کردہ تلاوتیں)
     myTelawat: 'میری تلاوتیں',
     telawaIntro: 'کوئی ایسی تلاوت چاہیے جو ہمارے پاس نہیں؟ اپنی MP3 فائل شامل کریں اور اسے یہیں سنیں، نہ ٹیبز اور نہ یوٹیوب سے اسٹریمنگ۔',
@@ -374,8 +401,10 @@ const I18N = {
     showTranslation: 'Afficher la traduction', showTranslationSub: 'Afficher le sens sous le verset',
     verseLanguage: 'Traduction des versets',
     kofiNote: 'Votre soutien m\'aide à continuer d\'améliorer cette extension ♥',
-    suggestNote: 'Une suggestion ou une demande particulière ? Écrivez-moi à mohammedelsayedsalem@aucegypt.edu',
-    version: 'Quranify · version 2.2.1',
+    suggestNote: 'Une suggestion ou une demande particulière ? Écrivez-moi à',
+    emailCopied: 'E-mail copié',
+    copyEmail: "Copier l'e-mail",
+    version: APP_VERSION_LABEL,
     sleepOff: 'Minuteur désactivé', sleepStopped: 'Minuteur : arrêté', sleepSet: (l) => 'Minuteur : ' + l,
     sleepOpts: { Off: 'Désactivé', m10: '10 minutes', m20: '20 minutes', m30: '30 minutes', m45: '45 minutes', endSurah: 'Fin de la sourate' },
     repeatOffMsg: 'Répétition désactivée', repeatAllMsg: 'Tout répéter', repeatOneMsg: 'Répéter un',
@@ -388,6 +417,10 @@ const I18N = {
     quickStart: 'Démarrage rapide', loadingAudio: 'Chargement…', loadErrorTitle: 'Échec du chargement audio', loadErrorNote: 'Vérifiez votre connexion et réessayez.',
     retry: 'Réessayer', offlineMsg: 'Serveur inaccessible, vérifiez votre connexion', seekWaitMsg: 'Un instant, chargement en cours',
     radioTitle: 'Radio du Saint Coran, Le Caire', radioSub: 'Diffusion en direct', radioBadge: 'NOUVEAU', liveLabel: 'EN DIRECT', radioSection: 'Radio en direct',
+    // Carte de la sourate Al-Kahf du vendredi
+    kahfBadge: 'Vendredi', kahfSub: 'Sa lecture est une sounna du vendredi', kahfHide: 'Masquer pour aujourd’hui',
+    // Puce « À suivre » et annulation
+    upNext: (n) => 'À suivre : ' + n, undo: 'Annuler',
     // Mes récitations (récitations importées par l’utilisateur)
     myTelawat: 'Mes récitations',
     telawaIntro: 'Une récitation que nous n’avons pas ? Ajoutez votre propre fichier MP3 et écoutez-le ici, sans onglets et sans streaming YouTube.',
