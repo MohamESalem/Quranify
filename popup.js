@@ -59,7 +59,9 @@ function T() {
 // surfaces and headers for the bolder look. `dir` defaults to 135deg.
 function accentGradient(dir) {
   const g = accentDef()[state.theme === 'light' ? 'light' : 'dark'].grad;
-  return `linear-gradient(${dir || '135deg'}, ${g[0]} 0%, ${g[1]} 100%)`;
+  // Default diagonal mirrors under RTL (225deg) so the light-to-dark sweep runs
+  // start→end in both directions.
+  return `linear-gradient(${dir || (L().rtl ? '225deg' : '135deg')}, ${g[0]} 0%, ${g[1]} 100%)`;
 }
 function L() { return I18N[state.appLang] || I18N.English; }
 // Soft elevation for cards/banners — a quiet shadow that reads as "this sits
@@ -72,16 +74,21 @@ function cardShadow(lift) { const c = T(); const k = lift || 1; return `0 ${(2 *
 // per theme: a darker-to-soft blend on dark, a near-white-to-tint blend on light.
 function heroGradient() {
   const c = T();
+  const dir = L().rtl ? '225deg' : '135deg';   // mirror the diagonal under RTL
   return state.theme === 'dark'
-    ? `linear-gradient(135deg, ${c.accentSoft} 0%, ${c.panel2} 100%)`
-    : `linear-gradient(135deg, ${c.accentSoft} 0%, ${c.panel} 78%)`;
+    ? `linear-gradient(${dir}, ${c.accentSoft} 0%, ${c.panel2} 100%)`
+    : `linear-gradient(${dir}, ${c.accentSoft} 0%, ${c.panel} 78%)`;
 }
 // Faint oversized 8-point star pinned to a hero card's corner — a quiet Islamic
 // geometric signature on the primary cards. The host card needs position:relative
 // and overflow:hidden. Colour follows the card's identity (accent for recitations,
 // red for the live-radio card).
 function heroOrnament(color) {
-  const orn = el('div', `position:absolute;top:-30px;right:-30px;width:124px;height:124px;pointer-events:none;color:${color};opacity:${state.theme === 'dark' ? 0.13 : 0.09};`);
+  // Pinned to the inline-END corner (right in LTR, left in RTL) so the ornament
+  // mirrors with the layout. Light-theme opacity is a touch higher — the same
+  // alpha that reads on dark all but vanished on white.
+  const side = L().rtl ? 'left' : 'right';
+  const orn = el('div', `position:absolute;top:-30px;${side}:-30px;width:124px;height:124px;pointer-events:none;color:${color};opacity:${state.theme === 'dark' ? 0.13 : 0.12};`);
   orn.innerHTML = `<svg viewBox="0 0 100 100" width="100%" height="100%"><g fill="none" stroke="currentColor" stroke-width="2"><rect x="21" y="21" width="58" height="58"/><rect x="21" y="21" width="58" height="58" transform="rotate(45 50 50)"/></g><g fill="none" stroke="currentColor" stroke-width="1.2"><rect x="35" y="35" width="30" height="30" transform="rotate(22.5 50 50)"/></g></svg>`;
   return orn;
 }
@@ -93,7 +100,9 @@ function heroOrnament(color) {
 // the accent-derived default (a full CSS color, e.g. a red tint for live radio).
 function geoTileBg(color) {
   const c = T();
-  const col = color || (c.accentText + (state.theme === 'dark' ? '1c' : '14'));
+  // Light theme gets a higher alpha ('20' vs the old '14') — the lattice is part
+  // of the app's identity and was nearly invisible on white surfaces.
+  const col = color || (c.accentText + (state.theme === 'dark' ? '1c' : '20'));
   const star = (cx, cy) => `<g transform="translate(${cx} ${cy})"><rect x="-11" y="-11" width="22" height="22"/><rect x="-11" y="-11" width="22" height="22" transform="rotate(45)"/></g>`;
   const svgStr = `<svg xmlns="http://www.w3.org/2000/svg" width="56" height="56" viewBox="0 0 56 56"><g fill="none" stroke="${col}" stroke-width="1">${star(28, 28)}${star(0, 0)}${star(56, 0)}${star(0, 56)}${star(56, 56)}</g></svg>`;
   return `url("data:image/svg+xml,${encodeURIComponent(svgStr)}")`;
@@ -156,6 +165,18 @@ function updateAvatarArt(node, idx, textStr) {
   if (!node) return;
   node.style.background = avatarGrad(idx);
   if (node._txt) node._txt.textContent = textStr;
+}
+
+// Tiny three-bar "now playing" mark for list rows whose item is the active
+// source — the accentSoft row tint alone is too subtle on the light theme.
+// Bars animate (qwave) while audio is actually playing, freeze when paused.
+// State reflects build time; rows aren't live-patched (the mini-player is the
+// live surface), which is fine for a static row marker.
+function nowPlayingGlyph() {
+  const c = T();
+  const g = el('span', 'display:flex;align-items:flex-end;gap:2px;height:14px;flex:none;');
+  [7, 12, 9].forEach((h, i) => g.appendChild(el('span', `width:2.5px;border-radius:2px;background:${c.accent};height:${h}px;transform-origin:bottom;animation:qwave ${(0.9 + i * 0.12).toFixed(2)}s ease-in-out infinite;animation-delay:${(-i * 0.18).toFixed(2)}s;animation-play-state:${state.playing ? 'running' : 'paused'};`)));
+  return g;
 }
 
 // Reciter names localized per app language (en / ar / ur / fr). Recitation-style
@@ -783,7 +804,14 @@ function el(tag, style, props) {
   if (props) Object.keys(props).forEach((k) => {
     if (k === 'text') n.textContent = props[k];
     else if (k === 'html') n.innerHTML = props[k];
-    else if (k === 'onClick') n.addEventListener('click', (e) => { e.stopPropagation(); props[k](e); });
+    else if (k === 'onClick') {
+      n.addEventListener('click', (e) => { e.stopPropagation(); props[k](e); });
+      // Every clickable is keyboard-reachable: Tab focuses it (accent ring via
+      // the :focus-visible rule in popup.html), Enter/Space activates it.
+      n.setAttribute('tabindex', '0');
+      n.setAttribute('role', 'button');
+      n.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); props[k](e); } });
+    }
     else if (k === 'onInput') n.addEventListener('input', props[k]);
     else n.setAttribute(k, props[k]);
   });
@@ -823,49 +851,49 @@ function currentVerse() {
  * -------------------------------------------------------------------------- */
 const ICON = {
   book: (w, fill) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none"><path d="M12 6.2c-1.9-1.2-4.2-1.4-6.5-1V18c2.3-.4 4.6-.2 6.5 1 1.9-1.2 4.2-1.4 6.5-1V5.2c-2.3-.4-4.6-.2-6.5 1z" fill="${fill}"/></svg>`,
-  gear: (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="3.2" stroke="currentColor" stroke-width="1.8"/><path d="M19.4 13a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-2.7 1.1V19a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-2.7-1.1l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.6 1.6 0 0 0 4 13a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.1-2.7l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.6 1.6 0 0 0 11 4a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 2.7 1.1l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1A1.6 1.6 0 0 0 20 11a2 2 0 1 1 0 4z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>`,
-  back: (flip) => `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" style="transform:scaleX(${flip ? -1 : 1});"><path d="M15 6l-6 6 6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
-  close: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`,
-  chevDown: (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  gear: (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="3.2" stroke="currentColor" stroke-width="1.8"/><path d="M19.4 13a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-2.7 1.1V19a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-2.7-1.1l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.6 1.6 0 0 0 4 13a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.1-2.7l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.6 1.6 0 0 0 11 4a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 2.7 1.1l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1A1.6 1.6 0 0 0 20 11a2 2 0 1 1 0 4z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>`,
+  back: (flip) => `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" style="transform:scaleX(${flip ? -1 : 1});"><path d="M15 6l-6 6 6 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  close: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`,
+  chevDown: (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   playFill: (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5z"/></svg>`,
   playWhite: (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="#fff"><path d="M8 5.5v13l11-6.5z"/></svg>`,
   pauseWhite: (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="#fff"><rect x="6" y="5" width="4" height="14" rx="1.3"/><rect x="14" y="5" width="4" height="14" rx="1.3"/></svg>`,
-  books: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none"><path d="M4 5.5C6 4.6 8 4.6 10 5.5v13c-2-.9-4-.9-6 0v-13z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M20 5.5C18 4.6 16 4.6 14 5.5v13c2-.9 4-.9 6 0v-13z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>`,
-  search: (col) => `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" style="color:${col};"><circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="2"/><path d="M20 20l-3.2-3.2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`,
+  books: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none"><path d="M4 5.5C6 4.6 8 4.6 10 5.5v13c-2-.9-4-.9-6 0v-13z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M20 5.5C18 4.6 16 4.6 14 5.5v13c2-.9 4-.9 6 0v-13z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>`,
+  search: (col) => `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" style="color:${col};"><circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="1.8"/><path d="M20 20l-3.2-3.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`,
   skipBack: `<svg width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M5 8a8 8 0 1 1-1 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M5 4v4h4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   skipFwd: `<svg width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M19 8a8 8 0 1 0 1 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M19 4v4h-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   prevTrack: (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="2.4" height="14" rx="1"/><path d="M19 5.5v13L9.5 12z"/></svg>`,
   nextTrack: (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="currentColor"><rect x="15.6" y="5" width="2.4" height="14" rx="1"/><path d="M5 5.5v13L14.5 12z"/></svg>`,
-  moon: `<svg width="21" height="21" viewBox="0 0 24 24" fill="none"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>`,
+  moon: `<svg width="21" height="21" viewBox="0 0 24 24" fill="none"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>`,
   // Small color-taking moon/sun for the theme segmented control.
   moonSmall: (col) => `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" style="color:${col};"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>`,
   sun: (col) => `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" style="color:${col};"><circle cx="12" cy="12" r="4.2" stroke="currentColor" stroke-width="1.8"/><path d="M12 2.5v2.2M12 19.3v2.2M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`,
   repeat: `<svg width="21" height="21" viewBox="0 0 24 24" fill="none"><path d="M17 2l4 4-4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 12V11a4 4 0 0 1 4-4h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M7 22l-4-4 4-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M21 12v1a4 4 0 0 1-4 4H3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   shuffle: `<svg width="21" height="21" viewBox="0 0 24 24" fill="none"><path d="M16 3h5v5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 20L21 3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M21 16v5h-5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M15 15l6 6M4 4l5 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
-  check: (col) => `<svg width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M5 12.5l4.5 4.5L19 7" stroke="${col}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  check: (col) => `<svg width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M5 12.5l4.5 4.5L19 7" stroke="${col}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   heart: (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none"><path d="M12 20.5l-1.45-1.32C5.4 14.5 2.5 11.86 2.5 8.6 2.5 6.1 4.46 4.2 6.95 4.2c1.4 0 2.76.66 3.65 1.7l.4.47.4-.47c.89-1.04 2.25-1.7 3.65-1.7 2.49 0 4.45 1.9 4.45 4.4 0 3.26-2.9 5.9-8.05 10.58z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>`,
   heartFill: (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="currentColor"><path d="M12 20.5l-1.45-1.32C5.4 14.5 2.5 11.86 2.5 8.6 2.5 6.1 4.46 4.2 6.95 4.2c1.4 0 2.76.66 3.65 1.7l.4.47.4-.47c.89-1.04 2.25-1.7 3.65-1.7 2.49 0 4.45 1.9 4.45 4.4 0 3.26-2.9 5.9-8.05 10.58z"/></svg>`,
   // Spinner: a 270° arc that we spin via CSS (.qspin) for the loading state.
   spinner: (w, col) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none" class="qspin" style="color:${col || '#fff'};"><path d="M12 3a9 9 0 1 0 9 9" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>`,
   // Retry (circular arrow) shown on the play button after a load error.
-  retry: (w, col) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none" style="color:${col || '#fff'};"><path d="M20 11A8 8 0 1 0 18.5 16" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M20 5v6h-6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
-  alert: (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none"><path d="M12 8.5v5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="16.6" r="1.1" fill="currentColor"/><path d="M10.3 4.3 2.7 17.5A2 2 0 0 0 4.4 20.5h15.2a2 2 0 0 0 1.7-3L13.7 4.3a2 2 0 0 0-3.4 0z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>`,
+  retry: (w, col) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none" style="color:${col || '#fff'};"><path d="M20 11A8 8 0 1 0 18.5 16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M20 5v6h-6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  alert: (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none"><path d="M12 8.5v5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="16.6" r="1.1" fill="currentColor"/><path d="M10.3 4.3 2.7 17.5A2 2 0 0 0 4.4 20.5h15.2a2 2 0 0 0 1.7-3L13.7 4.3a2 2 0 0 0-3.4 0z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>`,
   // Broadcast / live-radio mark: a central dot with two pairs of radiating arcs.
   radio: (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="2" fill="currentColor"/><path d="M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M5.8 5.8a9 9 0 0 0 0 12.4M18.2 5.8a9 9 0 0 1 0 12.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`,
   // Upload (cloud-free): an up-arrow into a tray — for "add your own recitation".
   upload: (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none"><path d="M12 16V4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M7 9l5-5 5 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`,
   // Trash — delete an uploaded recitation.
-  trash: (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none"><path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  trash: (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none"><path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   // Pencil — rename an uploaded recitation.
-  pencil: (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none"><path d="M4 20h4L18.5 9.5a2 2 0 0 0 0-2.83l-1.17-1.17a2 2 0 0 0-2.83 0L4 16v4z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M13.5 6.5l4 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>`,
+  pencil: (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none"><path d="M4 20h4L18.5 9.5a2 2 0 0 0 0-2.83l-1.17-1.17a2 2 0 0 0-2.83 0L4 16v4z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M13.5 6.5l4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`,
   // Playlist — stacked lines (a queue/list). Used for the Playlists tab + hub rows.
   playlist: (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none"><path d="M4 7h12M4 12h12M4 17h7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="18" cy="16.5" r="3" stroke="currentColor" stroke-width="1.8"/><path d="M21 16.5V8.2c0-.6.5-1 1-1" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`,
   // Add-to-playlist — list lines with a plus. The primary "save to a list" action.
-  addToPlaylist: (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none"><path d="M4 7h13M4 12h9M4 17h6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M17 14.5v6M14 17.5h6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>`,
+  addToPlaylist: (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none"><path d="M4 7h13M4 12h9M4 17h6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M17 14.5v6M14 17.5h6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`,
   // Plain plus — for "New playlist" / generic add affordances.
-  plus: (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>`,
+  plus: (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`,
   // Right chevron — affordance that a hub row drills into a detail screen.
-  chevron: (w, rtl) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none" style="transform:scaleX(${rtl ? -1 : 1});"><path d="M9 6l6 6-6 6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  chevron: (w, rtl) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none" style="transform:scaleX(${rtl ? -1 : 1});"><path d="M9 6l6 6-6 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   // Drag handle — grip dots for reordering playlist entries.
   grip: (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="6" r="1.5"/><circle cx="15" cy="6" r="1.5"/><circle cx="9" cy="12" r="1.5"/><circle cx="15" cy="12" r="1.5"/><circle cx="9" cy="18" r="1.5"/><circle cx="15" cy="18" r="1.5"/></svg>`,
   // Home tab — simple house glyph.
@@ -873,7 +901,7 @@ const ICON = {
   // Volume speaker at three levels: high (two waves), low (one wave), muted (X).
   volHigh: (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none"><path d="M4 9.3h3.1L11.6 5.4a.6.6 0 0 1 1 .46v12.28a.6.6 0 0 1-1 .46L7.1 14.7H4a.7.7 0 0 1-.7-.7v-4a.7.7 0 0 1 .7-.7z" fill="currentColor"/><path d="M15.4 8.9a4.4 4.4 0 0 1 0 6.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M18 6.3a8 8 0 0 1 0 11.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`,
   volLow: (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none"><path d="M4 9.3h3.1L11.6 5.4a.6.6 0 0 1 1 .46v12.28a.6.6 0 0 1-1 .46L7.1 14.7H4a.7.7 0 0 1-.7-.7v-4a.7.7 0 0 1 .7-.7z" fill="currentColor"/><path d="M15.4 8.9a4.4 4.4 0 0 1 0 6.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`,
-  volMute: (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none"><path d="M4 9.3h3.1L11.6 5.4a.6.6 0 0 1 1 .46v12.28a.6.6 0 0 1-1 .46L7.1 14.7H4a.7.7 0 0 1-.7-.7v-4a.7.7 0 0 1 .7-.7z" fill="currentColor"/><path d="M15.6 9.6l4.8 4.8M20.4 9.6l-4.8 4.8" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>`
+  volMute: (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none"><path d="M4 9.3h3.1L11.6 5.4a.6.6 0 0 1 1 .46v12.28a.6.6 0 0 1-1 .46L7.1 14.7H4a.7.7 0 0 1-.7-.7v-4a.7.7 0 0 1 .7-.7z" fill="currentColor"/><path d="M15.6 9.6l4.8 4.8M20.4 9.6l-4.8 4.8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`
 };
 // Full app mark matching the extension icon: deep-green rounded square with a
 // cream headphones arc + ear cups, gold crescent moon, gold audio-wave bars and
@@ -1109,7 +1137,7 @@ function miniPlayerBar() {
   const c = T(), t = L();
   const isLocal = isLocalId(state.reciterId);
   const localU = isLocal ? uploadById(state.reciterId) : null;
-  const bar = el('div', `position:relative;display:flex;align-items:center;gap:11px;padding:9px 12px;background:${miniGradient()};border-top:1px solid ${c.line2};box-shadow:0 -8px 22px -12px ${c.shadow};cursor:pointer;`, { onClick: () => go('player') });
+  const bar = el('div', `position:relative;display:flex;align-items:center;gap:12px;padding:9px 12px;background:${miniGradient()};border-top:1px solid ${c.line2};box-shadow:0 -8px 22px -12px ${c.shadow};cursor:pointer;`, { onClick: () => go('player') });
   bar.classList.add('hoverable');
   // Slim progress line pinned to the very top edge of the bar (hidden for live radio).
   const track = el('div', `position:absolute;top:0;left:0;right:0;height:2px;background:${c.track};`);
@@ -1138,7 +1166,7 @@ function miniPlayerBar() {
 
   // Play/pause button — toggles in place (el()'s onClick stops propagation so it
   // doesn't also open the player).
-  const btn = el('div', `width:38px;height:38px;border-radius:50%;background:${c.accent};display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer;box-shadow:0 4px 12px -3px ${c.glow};`, { onClick: toggleLastPlayed });
+  const btn = el('div', `width:40px;height:40px;border-radius:50%;background:${c.accent};display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer;box-shadow:0 4px 12px -3px ${c.glow};`, { onClick: toggleLastPlayed });
   btn.classList.add('hoverable', 'qplay');
   refs.miniBtn = btn;
   bar.appendChild(btn);
@@ -1695,6 +1723,10 @@ function buildScreen() {
   // Hover brightness: lighten on dark theme, gently darken on the (near-white)
   // light theme so the hover is visible either way.
   app.style.setProperty('--hoverAmt', state.theme === 'dark' ? '1.14' : '0.96');
+  // Theme-following chrome: scrollbar thumb + the keyboard focus ring colour
+  // (consumed by the .qscroll / :focus-visible rules in popup.html).
+  app.style.setProperty('--scrollThumb', state.theme === 'dark' ? '#33433f' : '#c9d1c8');
+  app.style.setProperty('--focusRing', c.accent);
   app.dir = t.rtl ? 'rtl' : 'ltr';
   app.innerHTML = '';
 
@@ -1756,7 +1788,7 @@ function reciterRowNode(r, colorIdx, big, onTap, addEntry) {
   // In multi-select mode an addable row toggles selection on tap instead of playing.
   const selecting = state.selectMode && addEntry;
   const selected = selecting && state.selKeys.indexOf(entryKey(addEntry)) >= 0;
-  const row = el('div', `display:flex;align-items:center;gap:13px;padding:10px 12px;margin-bottom:3px;border-radius:13px;cursor:pointer;background:${selected ? c.accentSoft : (r.id === state.reciterId ? c.accentSoft : 'transparent')};`, { onClick: selecting ? (() => toggleSelectEntry(addEntry)) : (onTap ? (() => onTap(r)) : (() => goPickSurah(r.id))) });
+  const row = el('div', `display:flex;align-items:center;gap:12px;padding:10px 12px;margin-bottom:4px;border-radius:13px;cursor:pointer;background:${selected ? c.accentSoft : (r.id === state.reciterId ? c.accentSoft : 'transparent')};`, { onClick: selecting ? (() => toggleSelectEntry(addEntry)) : (onTap ? (() => onTap(r)) : (() => goPickSurah(r.id))) });
   row.classList.add('hoverable', 'qrow');
   row.appendChild(avatarArtNode(colorIdx, size, fs, reciterInitialsFor(r)));
   row.appendChild(el('div', `flex:1;font-size:14.5px;font-weight:500;color:${c.text};`, { text: reciterLabel(r) }));
@@ -1764,9 +1796,11 @@ function reciterRowNode(r, colorIdx, big, onTap, addEntry) {
   // Addable rows (a concrete reciter+surah) get a small "+" before the play/chevron.
   if (addEntry) row.appendChild(addEntryButton(addEntry));
   const trail = el('div', `width:34px;height:34px;display:flex;align-items:center;justify-content:center;flex:none;color:${onTap ? c.accent : c.faint};`);
-  // Play icon when tapping plays now (reciter picker); forward chevron when it opens
+  // The active reciter's row shows the now-playing bars; otherwise a play icon
+  // when tapping plays now (reciter picker) or a forward chevron when it opens
   // the surah list. ICON.back flipped (flip=true in LTR) points right; RTL leaves it left.
-  trail.appendChild(svg(onTap ? ICON.playFill(15) : ICON.back(!L().rtl)));
+  if (r.id === state.reciterId && !isLocalId(state.reciterId)) trail.appendChild(nowPlayingGlyph());
+  else trail.appendChild(svg(onTap ? ICON.playFill(15) : ICON.back(!L().rtl)));
   row.appendChild(trail);
   return row;
 }
@@ -1792,12 +1826,12 @@ function surahRowNode(ch, onPlay, addEntry) {
   const c = T();
   const selecting = state.selectMode && addEntry;
   const selected = selecting && state.selKeys.indexOf(entryKey(addEntry)) >= 0;
-  const row = el('div', `display:flex;align-items:center;gap:13px;padding:10px 12px;margin-bottom:3px;border-radius:13px;cursor:pointer;background:${selected ? c.accentSoft : 'transparent'};`, { onClick: selecting ? (() => toggleSelectEntry(addEntry)) : (onPlay ? (() => onPlay(ch)) : (() => goPickReciter(ch.num))) });
+  const row = el('div', `display:flex;align-items:center;gap:12px;padding:10px 12px;margin-bottom:4px;border-radius:13px;cursor:pointer;background:${selected ? c.accentSoft : 'transparent'};`, { onClick: selecting ? (() => toggleSelectEntry(addEntry)) : (onPlay ? (() => onPlay(ch)) : (() => goPickReciter(ch.num))) });
   row.classList.add('hoverable', 'qrow');
   row.appendChild(surahMedallion(ch.num, 38));
   const mid = el('div', 'flex:1;min-width:0;');
   mid.appendChild(el('div', `font-size:14.5px;font-weight:600;color:${c.text};`, { text: chapterName(ch) }));
-  mid.appendChild(el('div', `font-size:12px;color:${c.faint};margin-top:1px;`, { text: L().ayahsLabel(ch.ayahs) }));
+  mid.appendChild(el('div', `font-size:12.5px;color:${c.faint};margin-top:1px;`, { text: L().ayahsLabel(ch.ayahs) }));
   row.appendChild(mid);
   if (selecting) { row.appendChild(checkboxNode(selected)); return row; }
   // Right-side Arabic name is redundant when the title is already shown in Arabic.
@@ -1817,17 +1851,19 @@ function radioCardNode(opts) {
   // hero, tinted the radio's broadcast red.
   const bg = o.lastPlayed ? `${geoTileBg('#c0473c' + (state.theme === 'dark' ? '22' : '18'))}, ${heroGradient()}` : c.panel2;
   const pad = o.lastPlayed ? 14 : 12, rad = o.lastPlayed ? 18 : 16;
-  const card = el('div', `position:relative;overflow:hidden;display:flex;align-items:center;gap:12px;padding:${pad}px;border-radius:${rad}px;background:${bg};border:1px solid ${c.line2};box-shadow:${cardShadow(o.lastPlayed ? 1.2 : 1)};cursor:pointer;`, { onClick: o.lastPlayed ? openLastPlayed : playRadio });
+  // As the hero it carries hero elevation; as the discovery card it sits a level
+  // lower than the Last Played hero, so home has ONE clear loudest element.
+  const card = el('div', `position:relative;overflow:hidden;display:flex;align-items:center;gap:12px;padding:${pad}px;border-radius:${rad}px;background:${bg};border:1px solid ${c.line2};box-shadow:${cardShadow(o.lastPlayed ? 1.2 : 0.6)};cursor:pointer;`, { onClick: o.lastPlayed ? openLastPlayed : playRadio });
   card.classList.add('hoverable');
   // As the hero (last-played) card it carries the same corner ornament as the
   // recitation hero, tinted the radio's broadcast red.
   if (o.lastPlayed) card.appendChild(heroOrnament('#c0473c'));
   const av = el('div', `width:44px;height:44px;border-radius:11px;background:#c0473c;display:flex;align-items:center;justify-content:center;color:#fff;flex:none;`); av.appendChild(svg(ICON.radio(22)));
   const mid = el('div', 'flex:1;min-width:0;');
-  // Title + NEW badge on one line. Smaller title than before — the name is long.
+  // Title line (the NEW badge was retired once the radio stopped being new —
+  // the pulsing live dot below already marks it as special).
   const titleRow = el('div', 'display:flex;align-items:center;gap:8px;min-width:0;');
   titleRow.appendChild(el('div', `font-size:13.5px;font-weight:600;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;`, { text: t.radioTitle }));
-  titleRow.appendChild(el('span', `flex:none;padding:2px 7px;border-radius:20px;background:${c.accent};color:#fff;font-size:9.5px;font-weight:700;letter-spacing:0.4px;`, { text: t.radioBadge }));
   mid.appendChild(titleRow);
   // Sub line: a pulsing red dot + "Live broadcast" (small).
   const subRow = el('div', 'display:flex;align-items:center;gap:6px;margin-top:3px;');
@@ -1851,7 +1887,7 @@ function radioCardNode(opts) {
 // an optional accent colour for the icon chip (defaults to the theme accent).
 function quickTile(icon, label, onClick, tint) {
   const c = T();
-  const tile = el('div', `flex:1;display:flex;flex-direction:column;align-items:center;gap:9px;padding:15px 8px 14px;border-radius:15px;background:${c.panel2};border:1px solid ${c.line2};box-shadow:${cardShadow(0.7)};cursor:pointer;`, { onClick });
+  const tile = el('div', `flex:1;display:flex;flex-direction:column;align-items:center;gap:8px;padding:15px 8px 14px;border-radius:15px;background:${c.panel2};border:1px solid ${c.line2};box-shadow:${cardShadow(0.7)};cursor:pointer;`, { onClick });
   tile.classList.add('hoverable', 'qrow');
   const chip = el('div', `width:40px;height:40px;border-radius:12px;display:flex;align-items:center;justify-content:center;background:${tint ? (tint + '22') : c.accentSoft};color:${tint || c.accentText};flex:none;`);
   chip.appendChild(svg(icon));
@@ -1889,23 +1925,23 @@ function playKahf() {
 function fridayKahfNode() {
   const c = T(), t = L();
   const ch = chapterByNum('18') || { num: '18', name: 'Al-Kahf', arabic: 'الكهف' };
-  const card = el('div', `position:relative;overflow:hidden;display:flex;align-items:center;gap:11px;margin:0 0 8px;padding:12px 13px;border-radius:16px;background:${geoTileBg()}, ${heroGradient()};border:1px solid ${c.line2};box-shadow:${cardShadow()};cursor:pointer;`, { onClick: playKahf });
+  const card = el('div', `position:relative;overflow:hidden;display:flex;align-items:center;gap:12px;margin:0 0 8px;padding:12px 13px;border-radius:16px;background:${geoTileBg()}, ${heroGradient()};border:1px solid ${c.line2};box-shadow:${cardShadow()};cursor:pointer;`, { onClick: playKahf });
   card.classList.add('hoverable');
   card.appendChild(heroOrnament(c.accentText));
   card.appendChild(surahMedallion(18, 44));
   const mid = el('div', 'flex:1;min-width:0;');
   const titleRow = el('div', 'display:flex;align-items:center;gap:8px;min-width:0;');
-  titleRow.appendChild(el('div', `font-size:14px;font-weight:700;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;`, { text: t.surahLabel(chapterName(ch)) }));
-  titleRow.appendChild(el('span', `flex:none;padding:2px 8px;border-radius:20px;background:${c.accent};color:#fff;font-size:9.5px;font-weight:700;letter-spacing:0.4px;`, { text: t.kahfBadge }));
+  titleRow.appendChild(el('div', `font-size:14.5px;font-weight:700;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;`, { text: t.surahLabel(chapterName(ch)) }));
+  titleRow.appendChild(el('span', `flex:none;padding:2px 8px;border-radius:20px;background:${c.accent};color:#fff;font-size:10.5px;font-weight:700;letter-spacing:0.4px;`, { text: t.kahfBadge }));
   mid.appendChild(titleRow);
   mid.appendChild(el('div', `font-size:11.5px;color:${c.sub};margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: t.kahfSub }));
   card.appendChild(mid);
-  const btn = el('div', `width:38px;height:38px;border-radius:50%;background:${c.accent};display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer;box-shadow:0 4px 12px -3px ${c.glow};`, { onClick: playKahf });
+  const btn = el('div', `width:40px;height:40px;border-radius:50%;background:${c.accent};display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer;box-shadow:0 4px 12px -3px ${c.glow};`, { onClick: playKahf });
   btn.classList.add('hoverable', 'qplay');
   btn.appendChild(svg(ICON.playWhite(15)));
   card.appendChild(btn);
   // Dismiss for THIS Friday only — removes the card in place, no rebuild.
-  const x = el('div', `width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer;color:${c.faint};`, { title: t.kahfHide, onClick: () => { state.kahfDismissedOn = streakDayKey(0); savePersisted(); card.remove(); } });
+  const x = el('div', `width:28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer;color:${c.faint};`, { title: t.kahfHide, onClick: () => { state.kahfDismissedOn = streakDayKey(0); savePersisted(); card.remove(); } });
   x.classList.add('hoverable');
   x.appendChild(svg(ICON.close));
   card.appendChild(x);
@@ -2015,17 +2051,17 @@ function fillStreakBeads(container) {
 }
 function streakStripNode() {
   const c = T(), t = L();
-  const strip = el('div', `display:flex;align-items:center;gap:13px;padding:11px 14px;margin:2px 0 6px;border-radius:15px;background:${c.panel2};border:1px solid ${c.line2};box-shadow:${cardShadow(0.7)};cursor:pointer;`, { onClick: openStreakSheet, title: t.streakTitle });
+  const strip = el('div', `display:flex;align-items:center;gap:12px;padding:11px 14px;margin:2px 0 6px;border-radius:15px;background:${c.panel2};border:1px solid ${c.line2};box-shadow:${cardShadow(0.4)};cursor:pointer;`, { onClick: openStreakSheet, title: t.streakTitle });
   strip.classList.add('hoverable', 'qrow');
   const beads = el('div', 'position:relative;display:flex;align-items:center;gap:8px;direction:ltr;flex:none;');
   fillStreakBeads(beads);
   strip.appendChild(beads);
   const mid = el('div', 'flex:1;min-width:0;');
   const n = currentStreak();
-  const label = el('div', `font-size:13px;font-weight:700;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: n > 0 ? t.streakCount(n) : t.streakStart });
+  const label = el('div', `font-size:13.5px;font-weight:700;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: n > 0 ? t.streakCount(n) : t.streakStart });
   // The "noor": a soft accent glow behind the count that grows with the streak.
   label.style.textShadow = n > 0 ? `0 0 ${Math.min(6 + n, 18)}px ${c.glow}` : 'none';
-  const sub = el('div', `font-size:11px;color:${c.faint};margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: todaySubline() });
+  const sub = el('div', `font-size:11.5px;color:${c.faint};margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: todaySubline() });
   mid.appendChild(label); mid.appendChild(sub);
   strip.appendChild(mid);
   const chev = el('div', `display:flex;align-items:center;color:${c.faint};flex:none;`);
@@ -2067,10 +2103,10 @@ function openStreakSheet() {
   sheet.appendChild(el('div', `width:38px;height:4px;border-radius:4px;background:${c.line2};margin:0 auto 16px;`));
   sheet.appendChild(el('div', `font-size:16px;font-weight:700;color:${c.text};`, { text: t.streakTitle }));
 
-  const stats = el('div', 'display:flex;gap:9px;margin-top:14px;');
+  const stats = el('div', 'display:flex;gap:8px;margin-top:14px;');
   const statCell = (value, labelTxt) => {
     const cell = el('div', `flex:1;padding:11px 6px 10px;border-radius:12px;background:${c.chipBg};border:1px solid ${c.line2};text-align:center;`);
-    cell.appendChild(el('div', `font-size:15px;font-weight:700;color:${c.accentText};white-space:nowrap;`, { text: value }));
+    cell.appendChild(el('div', `font-size:14.5px;font-weight:700;color:${c.accentText};white-space:nowrap;`, { text: value }));
     cell.appendChild(el('div', `font-size:10.5px;color:${c.faint};margin-top:2px;white-space:nowrap;`, { text: labelTxt }));
     return cell;
   };
@@ -2109,7 +2145,7 @@ function homeScreen() {
   ht.appendChild(el('div', `font-size:20px;font-weight:800;color:${c.text};letter-spacing:-0.4px;`, { text: 'Quranify' }));
   ht.appendChild(el('div', `font-size:12.5px;color:${c.faint};margin-top:1px;`, { text: t.subtitle }));
   head.appendChild(ht);
-  const gear = el('div', `width:36px;height:36px;border-radius:12px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.sub};background:${c.chipBg};border:1px solid ${c.line2};`, { title: t.tipSettings, onClick: () => go('settings') }); gear.classList.add('hoverable'); gear.appendChild(svg(ICON.gear(20)));
+  const gear = el('div', `width:34px;height:34px;border-radius:12px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.sub};background:${c.chipBg};border:1px solid ${c.line2};`, { title: t.tipSettings, onClick: () => go('settings') }); gear.classList.add('hoverable'); gear.appendChild(svg(ICON.gear(20)));
   head.appendChild(gear);
   root.appendChild(head);
 
@@ -2120,7 +2156,7 @@ function homeScreen() {
   const searchBar = el('div', `display:flex;align-items:center;gap:10px;height:42px;background:${c.panel2};border:1px solid ${c.line2};border-radius:12px;padding:0 14px;cursor:text;`, { onClick: () => go('browse', { tab: 'reciters', search: '', browseCat: 'all' }) });
   searchBar.classList.add('hoverable');
   searchBar.appendChild(svg(ICON.search(c.faint)));
-  searchBar.appendChild(el('div', `flex:1;font-size:14px;color:${c.faint};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: t.searchBar }));
+  searchBar.appendChild(el('div', `flex:1;font-size:14.5px;color:${c.faint};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: t.searchBar }));
   searchWrap.appendChild(searchBar);
   root.appendChild(searchWrap);
 
@@ -2220,7 +2256,7 @@ function kofiButton(margin) {
   } catch (_) {}
   wrap.appendChild(btn);
   wrap.appendChild(el('div', `font-size:11.5px;line-height:1.4;color:${c.faint};text-align:center;max-width:280px;`, { text: t.kofiNote }));
-  wrap.appendChild(el('div', `font-size:10px;line-height:1.4;color:${c.faint};text-align:center;max-width:280px;`, { text: t.suggestNote }));
+  wrap.appendChild(el('div', `font-size:10.5px;line-height:1.4;color:${c.faint};text-align:center;max-width:280px;`, { text: t.suggestNote }));
   // Contact email — clicking the line copies the address.
   // dir=ltr keeps the address readable when the app language is RTL.
   const copyEmail = () => {
@@ -2235,7 +2271,7 @@ function kofiButton(margin) {
     }).then(() => flash(t.emailCopied));
   };
   const emailRow = el('div',
-    `display:flex;align-items:center;gap:5px;direction:ltr;margin-top:-4px;cursor:pointer;color:${c.sub};`,
+    `display:flex;align-items:center;gap:4px;direction:ltr;margin-top:-4px;cursor:pointer;color:${c.sub};`,
     { dir: 'ltr', title: t.copyEmail, onClick: copyEmail });
   emailRow.appendChild(el('span', 'font-size:10.5px;font-weight:500;', { text: CONTACT_EMAIL }));
   const copyIcon = el('span', `display:flex;color:${c.faint};`);
@@ -2279,7 +2315,7 @@ function headerSimple(title, onBack, actions) {
   // always one tap away, so a second "leave" affordance is just clutter.
   // The khatam lattice tiles over the wash — quiet Islamic texture on every header.
   const head = el('div', `display:flex;align-items:center;gap:12px;padding:15px 16px 13px;border-bottom:1px solid ${c.line};background:${geoTileBg()}, linear-gradient(180deg, ${c.accentSoft} -40%, transparent 92%);`);
-  const back = el('div', `width:36px;height:36px;border-radius:12px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.accentText};background:${c.accentSoft};border:1px solid ${c.line2};flex:none;`, { title: t.tipBack, onClick: onBack }); back.classList.add('hoverable'); back.appendChild(svg(ICON.back(t.rtl)));
+  const back = el('div', `width:34px;height:34px;border-radius:12px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.accentText};background:${c.accentSoft};border:1px solid ${c.line2};flex:none;`, { title: t.tipBack, onClick: onBack }); back.classList.add('hoverable'); back.appendChild(svg(ICON.back(t.rtl)));
   head.appendChild(back);
   head.appendChild(el('div', `flex:1;font-size:18.5px;font-weight:800;letter-spacing:-0.3px;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: title }));
   (actions || []).forEach((a) => head.appendChild(a));
@@ -2290,7 +2326,7 @@ function headerSimple(title, onBack, actions) {
 // back button so header actions read as one family across screens.
 function headerActionChip(iconNode, tip, onClick) {
   const c = T();
-  const chip = el('div', `width:36px;height:36px;border-radius:12px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.sub};background:${c.accentSoft};border:1px solid ${c.line2};flex:none;`, { title: tip, onClick });
+  const chip = el('div', `width:34px;height:34px;border-radius:12px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.sub};background:${c.accentSoft};border:1px solid ${c.line2};flex:none;`, { title: tip, onClick });
   chip.classList.add('hoverable'); chip.appendChild(iconNode);
   return chip;
 }
@@ -2305,17 +2341,17 @@ function selectableHeader(title, onBack, context) {
   if (state.selectMode) {
     const cancel = el('div', `padding:6px 10px;border-radius:9px;cursor:pointer;color:${c.sub};font-size:13.5px;font-weight:600;`, { text: t.cancel, onClick: exitSelectMode }); cancel.classList.add('hoverable');
     head.appendChild(cancel);
-    head.appendChild(el('div', `flex:1;text-align:center;font-size:15px;font-weight:700;color:${c.text};`, { text: t.selectToAdd }));
+    head.appendChild(el('div', `flex:1;text-align:center;font-size:14.5px;font-weight:700;color:${c.text};`, { text: t.selectToAdd }));
     const clear = el('div', `padding:6px 10px;border-radius:9px;cursor:pointer;color:${state.selKeys.length ? c.accentText : c.faint};font-size:13.5px;font-weight:600;`, { text: t.clearSelection, onClick: () => { if (state.selKeys.length) { state.selKeys = []; selEntries = {}; buildScreen(); } } }); clear.classList.add('hoverable');
     head.appendChild(clear);
     return head;
   }
-  const back = el('div', `width:36px;height:36px;border-radius:12px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.accentText};background:${c.accentSoft};border:1px solid ${c.line2};flex:none;`, { title: t.tipBack, onClick: onBack }); back.classList.add('hoverable'); back.appendChild(svg(ICON.back(t.rtl)));
+  const back = el('div', `width:34px;height:34px;border-radius:12px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.accentText};background:${c.accentSoft};border:1px solid ${c.line2};flex:none;`, { title: t.tipBack, onClick: onBack }); back.classList.add('hoverable'); back.appendChild(svg(ICON.back(t.rtl)));
   head.appendChild(back);
   head.appendChild(el('div', `flex:1;font-size:18.5px;font-weight:800;letter-spacing:-0.3px;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: title }));
-  const sel = el('div', `padding:7px 13px;border-radius:18px;cursor:pointer;color:${c.accentText};background:${c.accentSoft};border:1px solid ${c.line2};font-size:13px;font-weight:600;flex:none;`, { text: t.select, onClick: () => enterSelectMode(context) }); sel.classList.add('hoverable');
+  const sel = el('div', `padding:7px 13px;border-radius:18px;cursor:pointer;color:${c.accentText};background:${c.accentSoft};border:1px solid ${c.line2};font-size:13.5px;font-weight:600;flex:none;`, { text: t.select, onClick: () => enterSelectMode(context) }); sel.classList.add('hoverable');
   head.appendChild(sel);
-  const close = el('div', `width:36px;height:36px;border-radius:12px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.faint};flex:none;`, { title: t.tipClose, onClick: () => go('home') }); close.classList.add('hoverable'); close.appendChild(svg(ICON.close));
+  const close = el('div', `width:34px;height:34px;border-radius:12px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.faint};flex:none;`, { title: t.tipClose, onClick: () => go('home') }); close.classList.add('hoverable'); close.appendChild(svg(ICON.close));
   head.appendChild(close);
   return head;
 }
@@ -2330,7 +2366,7 @@ function selectBar(context) {
   const label = el('div', `flex:1;font-size:13.5px;font-weight:600;color:${c.sub};`, { text: state.selKeys.length ? t.selectedCount(state.selKeys.length) : t.selectToAdd });
   refs.selBarLabel = label;
   bar.appendChild(label);
-  const add = el('div', `padding:11px 18px;border-radius:12px;font-size:14px;font-weight:600;cursor:pointer;display:flex;align-items:center;gap:8px;background:${state.selKeys.length ? c.accent : c.chipBg};color:${state.selKeys.length ? '#fff' : c.faint};border:1px solid ${state.selKeys.length ? 'transparent' : c.line2};`, { onClick: () => {
+  const add = el('div', `padding:11px 18px;border-radius:12px;font-size:14.5px;font-weight:600;cursor:pointer;display:flex;align-items:center;gap:8px;background:${state.selKeys.length ? c.accent : c.chipBg};color:${state.selKeys.length ? '#fff' : c.faint};border:1px solid ${state.selKeys.length ? 'transparent' : c.line2};`, { onClick: () => {
     const items = selectedEntries(); if (!items.length) { flash(t.selectNonePrompt); return; }
     addToPlaylistSheet(items, { onChange: () => {} });
   }});
@@ -2359,7 +2395,7 @@ function browseScreen() {
   const sb = el('div', 'padding:14px 16px 8px;');
   const sbox = el('div', `display:flex;align-items:center;gap:10px;height:44px;background:${c.panel2};border:1px solid ${c.line2};border-radius:12px;padding:0 14px;`);
   sbox.appendChild(svg(ICON.search(c.faint)));
-  const input = el('input', `flex:1;border:none;outline:none;background:transparent;font-family:inherit;font-size:14px;color:${c.text};`, { value: state.search, placeholder: state.tab === 'reciters' ? t.searchReciter : t.searchSurah, onInput: (e) => { state.search = e.target.value; if (refs.browseList) refs.browseList.classList.remove('qstagger'); patchBrowseList(); } });
+  const input = el('input', `flex:1;border:none;outline:none;background:transparent;font-family:inherit;font-size:14.5px;color:${c.text};`, { value: state.search, placeholder: state.tab === 'reciters' ? t.searchReciter : t.searchSurah, onInput: (e) => { state.search = e.target.value; if (refs.browseList) refs.browseList.classList.remove('qstagger'); patchBrowseList(); } });
   sbox.appendChild(input); sb.appendChild(sbox); root.appendChild(sb);
 
   // Category filter chips (Reciters tab only) — a horizontally-scrollable row of
@@ -2437,8 +2473,8 @@ function searchEmptyState() {
   const wrap = el('div', 'display:flex;flex-direction:column;align-items:center;text-align:center;padding:44px 28px;'); wrap.classList.add('qcardrise');
   const ring = el('div', `width:60px;height:60px;border-radius:50%;background:${c.panel2};display:flex;align-items:center;justify-content:center;color:${c.faint};margin-bottom:14px;`); ring.appendChild(svg(ICON.search(c.faint)));
   wrap.appendChild(ring);
-  wrap.appendChild(el('div', `font-size:15px;font-weight:600;color:${c.text};`, { text: t.noResults }));
-  wrap.appendChild(el('div', `font-size:13px;color:${c.faint};margin-top:6px;line-height:1.5;max-width:230px;`, { text: t.noResultsSub }));
+  wrap.appendChild(el('div', `font-size:14.5px;font-weight:600;color:${c.text};`, { text: t.noResults }));
+  wrap.appendChild(el('div', `font-size:13.5px;color:${c.faint};margin-top:6px;line-height:1.5;max-width:230px;`, { text: t.noResultsSub }));
   return wrap;
 }
 
@@ -2502,7 +2538,7 @@ function pickSurahScreen() {
   const sb = el('div', 'padding:10px 16px 6px;');
   const sbox = el('div', `display:flex;align-items:center;gap:10px;height:44px;background:${c.panel2};border:1px solid ${c.line2};border-radius:12px;padding:0 14px;`);
   sbox.appendChild(svg(ICON.search(c.faint)));
-  const input = el('input', `flex:1;border:none;outline:none;background:transparent;font-family:inherit;font-size:14px;color:${c.text};`, { value: state.pickSurahSearch, placeholder: t.searchSurah, onInput: (e) => { state.pickSurahSearch = e.target.value; if (refs.pickSurahList) refs.pickSurahList.classList.remove('qstagger'); fillPickSurahList(); } });
+  const input = el('input', `flex:1;border:none;outline:none;background:transparent;font-family:inherit;font-size:14.5px;color:${c.text};`, { value: state.pickSurahSearch, placeholder: t.searchSurah, onInput: (e) => { state.pickSurahSearch = e.target.value; if (refs.pickSurahList) refs.pickSurahList.classList.remove('qstagger'); fillPickSurahList(); } });
   sbox.appendChild(input); sb.appendChild(sbox); root.appendChild(sb);
 
   const list = el('div', 'flex:1;overflow-y:auto;padding:4px 16px 14px;'); list.className = 'qscroll qfademask qstagger';
@@ -2550,7 +2586,7 @@ function pickReciterScreen() {
   const sb = el('div', 'padding:10px 16px 6px;');
   const sbox = el('div', `display:flex;align-items:center;gap:10px;height:44px;background:${c.panel2};border:1px solid ${c.line2};border-radius:12px;padding:0 14px;`);
   sbox.appendChild(svg(ICON.search(c.faint)));
-  const input = el('input', `flex:1;border:none;outline:none;background:transparent;font-family:inherit;font-size:14px;color:${c.text};`, { value: state.pickReciterSearch, placeholder: t.searchReciter, onInput: (e) => { state.pickReciterSearch = e.target.value; if (refs.pickReciterList) refs.pickReciterList.classList.remove('qstagger'); fillPickReciterList(); } });
+  const input = el('input', `flex:1;border:none;outline:none;background:transparent;font-family:inherit;font-size:14.5px;color:${c.text};`, { value: state.pickReciterSearch, placeholder: t.searchReciter, onInput: (e) => { state.pickReciterSearch = e.target.value; if (refs.pickReciterList) refs.pickReciterList.classList.remove('qstagger'); fillPickReciterList(); } });
   sbox.appendChild(input); sb.appendChild(sbox); root.appendChild(sb);
 
   const list = el('div', 'flex:1;overflow-y:auto;padding:4px 16px 14px;'); list.className = 'qscroll';
@@ -2603,7 +2639,7 @@ function playlistsScreen() {
   }
 
   // New playlist — creates an empty list and opens it.
-  const add = el('div', `display:flex;align-items:center;gap:13px;margin-top:8px;padding:14px 12px;border-radius:16px;background:${c.accentSoft};border:1.5px dashed ${c.accent};color:${c.accentText};cursor:pointer;`, { onClick: () => {
+  const add = el('div', `display:flex;align-items:center;gap:12px;margin-top:8px;padding:14px 12px;border-radius:16px;background:${c.accentSoft};border:1.5px dashed ${c.accent};color:${c.accentText};cursor:pointer;`, { onClick: () => {
     promptSheet({ title: t.createPlaylist, placeholder: t.playlistNamePlaceholder, onSubmit: (name) => { const p = createPlaylist(name); flash(t.playlistCreated(p.name)); go('playlistDetail', { openPlaylist: p.id }); } });
   }});
   add.classList.add('hoverable');
@@ -2664,7 +2700,7 @@ function playlistCoverNode(id, size) {
 function playlistHubRow(id, isFav) {
   const c = T(), t = L();
   const count = playlistCount(id);
-  const row = el('div', `display:flex;align-items:center;gap:13px;padding:11px 12px;margin-bottom:4px;border-radius:14px;cursor:pointer;background:${isFav ? c.accentSoft : c.panel2};border:1px solid ${isFav ? c.line2 : c.line};`, { onClick: () => go('playlistDetail', { openPlaylist: id }) });
+  const row = el('div', `display:flex;align-items:center;gap:12px;padding:11px 12px;margin-bottom:4px;border-radius:14px;cursor:pointer;background:${isFav ? c.accentSoft : c.panel2};border:1px solid ${isFav ? c.line2 : c.line};`, { onClick: () => go('playlistDetail', { openPlaylist: id }) });
   row.classList.add('hoverable', 'qrow');
   // Favorites keeps its signature heart tile; user playlists get the mosaic.
   let tile;
@@ -2676,7 +2712,7 @@ function playlistHubRow(id, isFav) {
   }
   row.appendChild(tile);
   const mid = el('div', 'flex:1;min-width:0;');
-  mid.appendChild(el('div', `font-size:15px;font-weight:700;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: playlistName(id) }));
+  mid.appendChild(el('div', `font-size:14.5px;font-weight:700;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: playlistName(id) }));
   mid.appendChild(el('div', `font-size:12.5px;color:${c.sub};margin-top:2px;`, { text: isFav ? (count ? t.playlistCount(count) : t.favoritesDesc) : t.playlistCount(count) }));
   row.appendChild(mid);
   const chev = el('div', `color:${c.faint};flex:none;display:flex;align-items:center;`); chev.appendChild(svg(ICON.chevron(20, t.rtl)));
@@ -2694,7 +2730,7 @@ function playlistEntryRow(id, f, idx) {
   const c = T(), t = L();
   const isFav = id === FAVORITES_ID;
   const isLocal = f.kind === 'local';
-  const row = el('div', `display:flex;align-items:center;gap:13px;padding:10px 12px;margin-bottom:3px;border-radius:13px;cursor:pointer;`, { onClick: () => playPlaylist(id, idx) });
+  const row = el('div', `display:flex;align-items:center;gap:12px;padding:10px 12px;margin-bottom:4px;border-radius:13px;cursor:pointer;`, { onClick: () => playPlaylist(id, idx) });
   row.classList.add('hoverable', 'qrow');
   const mid = el('div', 'flex:1;min-width:0;');
   if (isLocal) {
@@ -2711,6 +2747,8 @@ function playlistEntryRow(id, f, idx) {
     mid.appendChild(el('div', `font-size:12.5px;color:${c.sub};margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: reciterLabel(r) }));
   }
   row.appendChild(mid);
+  // The entry that's currently the active source gets the now-playing bars.
+  if (curFavMatch(f)) row.appendChild(nowPlayingGlyph());
   // Remove control. Favorites uses the filled heart (unfavorite); user playlists
   // use a subtle minus/trash so it reads as "remove from THIS list" (not delete).
   // Removal is immediate but recoverable: the toast carries an Undo that puts the
@@ -2746,8 +2784,8 @@ function fillPlaylistDetail(id) {
     const empty = el('div', 'display:flex;flex-direction:column;align-items:center;text-align:center;padding:48px 24px;');
     const ring = el('div', `width:64px;height:64px;border-radius:${isFav ? '50%' : '18px'};background:${c.accentSoft};display:flex;align-items:center;justify-content:center;color:${c.accent};margin-bottom:16px;`); ring.appendChild(svg(isFav ? ICON.heart(30) : ICON.playlist(30)));
     empty.appendChild(ring);
-    empty.appendChild(el('div', `font-size:15px;font-weight:600;color:${c.text};`, { text: isFav ? t.noFavorites : t.playlistEmpty }));
-    empty.appendChild(el('div', `font-size:13px;color:${c.faint};margin-top:6px;line-height:1.5;max-width:240px;`, { text: isFav ? t.noFavoritesSub : t.playlistEmptySub }));
+    empty.appendChild(el('div', `font-size:14.5px;font-weight:600;color:${c.text};`, { text: isFav ? t.noFavorites : t.playlistEmpty }));
+    empty.appendChild(el('div', `font-size:13.5px;color:${c.faint};margin-top:6px;line-height:1.5;max-width:240px;`, { text: isFav ? t.noFavoritesSub : t.playlistEmptySub }));
     list.appendChild(empty);
     return;
   }
@@ -2792,7 +2830,7 @@ function playlistDetailScreen() {
   // "Play all" banner.
   const banner = el('div', `display:flex;align-items:center;gap:12px;margin:12px 16px 6px;padding:12px;border-radius:16px;background:${c.accentSoft};border:1px solid ${c.line2};box-shadow:${cardShadow()};cursor:pointer;`, { onClick: () => playPlaylist(id, 0) });
   banner.classList.add('hoverable');
-  const bBtn = el('div', `width:42px;height:42px;border-radius:50%;background:${c.accent};display:flex;align-items:center;justify-content:center;flex:none;box-shadow:0 4px 12px -3px ${c.glow};`); bBtn.appendChild(svg(ICON.playWhite(17)));
+  const bBtn = el('div', `width:40px;height:40px;border-radius:50%;background:${c.accent};display:flex;align-items:center;justify-content:center;flex:none;box-shadow:0 4px 12px -3px ${c.glow};`); bBtn.appendChild(svg(ICON.playWhite(17)));
   const bMid = el('div', 'flex:1;min-width:0;');
   bMid.appendChild(el('div', `font-size:14.5px;font-weight:600;color:${c.text};`, { text: t.playAll }));
   bMid.appendChild(el('div', `font-size:12.5px;color:${c.sub};margin-top:1px;`, { text: t.playlistCount(playlistCount(id)) }));
@@ -2829,7 +2867,7 @@ function telawatScreen() {
 
   const addBtn = el('div', `display:flex;flex-direction:column;align-items:center;gap:6px;margin:8px 16px 6px;padding:17px 13px;border-radius:16px;background:${c.accentSoft};border:1.5px dashed ${c.accent};color:${c.accentText};cursor:pointer;`, { onClick: () => fileInput.click() });
   addBtn.classList.add('hoverable');
-  const addTop = el('div', 'display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600;');
+  const addTop = el('div', 'display:flex;align-items:center;gap:8px;font-size:14.5px;font-weight:600;');
   addTop.appendChild(svg(ICON.upload(18)));
   addTop.appendChild(el('span', '', { text: t.addTelawa }));
   addBtn.appendChild(addTop);
@@ -2844,8 +2882,8 @@ function telawatScreen() {
     const empty = el('div', 'display:flex;flex-direction:column;align-items:center;text-align:center;padding:36px 24px;');
     const ring = el('div', `width:64px;height:64px;border-radius:50%;background:${c.accentSoft};display:flex;align-items:center;justify-content:center;color:${c.accent};margin-bottom:16px;`); ring.appendChild(svg(ICON.upload(28)));
     empty.appendChild(ring);
-    empty.appendChild(el('div', `font-size:15px;font-weight:600;color:${c.text};`, { text: t.noTelawat }));
-    empty.appendChild(el('div', `font-size:13px;color:${c.faint};margin-top:6px;line-height:1.5;max-width:250px;`, { text: t.noTelawatSub }));
+    empty.appendChild(el('div', `font-size:14.5px;font-weight:600;color:${c.text};`, { text: t.noTelawat }));
+    empty.appendChild(el('div', `font-size:13.5px;color:${c.faint};margin-top:6px;line-height:1.5;max-width:250px;`, { text: t.noTelawatSub }));
     scroll.appendChild(empty);
   } else {
     const list = el('div', 'padding:0 16px;');
@@ -2861,16 +2899,18 @@ function telawaRowNode(u) {
   const c = T(), t = L();
   const fav = state.favorites.some((f) => f.kind === 'local' && f.uploadId === u.id);
   const playing = isLocalId(state.reciterId) && state.reciterId === u.id;
-  const row = el('div', `display:flex;align-items:center;gap:12px;padding:10px 6px;margin-bottom:2px;border-radius:13px;cursor:pointer;background:${playing ? c.accentSoft : 'transparent'};`, { onClick: () => playUpload(u.id) });
+  const row = el('div', `display:flex;align-items:center;gap:12px;padding:10px 6px;margin-bottom:4px;border-radius:13px;cursor:pointer;background:${playing ? c.accentSoft : 'transparent'};`, { onClick: () => playUpload(u.id) });
   row.classList.add('hoverable', 'qrow');
   const av = el('div', `width:42px;height:42px;border-radius:11px;background:${c.panel2};display:flex;align-items:center;justify-content:center;color:${c.accentText};flex:none;`); av.appendChild(svg(ICON.upload(20)));
   row.appendChild(av);
   const mid = el('div', 'flex:1;min-width:0;');
   mid.appendChild(el('div', `font-size:14.5px;font-weight:600;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: u.name }));
-  mid.appendChild(el('div', `font-size:12px;color:${c.sub};margin-top:1px;`, { text: fmtSize(u.sizeBytes) }));
+  mid.appendChild(el('div', `font-size:12.5px;color:${c.sub};margin-top:1px;`, { text: fmtSize(u.sizeBytes) }));
   row.appendChild(mid);
+  // The upload that's currently the active source gets the now-playing bars.
+  if (playing) row.appendChild(nowPlayingGlyph());
   // Favorite toggle (independent of what's currently playing).
-  const favBtn = el('div', `width:32px;height:32px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer;color:${fav ? c.accent : c.sub};`, { title: fav ? t.tipUnfavorite : t.tipFavorite, onClick: () => {
+  const favBtn = el('div', `width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer;color:${fav ? c.accent : c.sub};`, { title: fav ? t.tipUnfavorite : t.tipFavorite, onClick: () => {
     const i = state.favorites.findIndex((f) => f.kind === 'local' && f.uploadId === u.id);
     if (i >= 0) { state.favorites.splice(i, 1); flash(t.removedFavorite); }
     else { state.favorites.push({ kind: 'local', uploadId: u.id }); flash(t.addedFavorite); }
@@ -2879,17 +2919,17 @@ function telawaRowNode(u) {
   favBtn.classList.add('hoverable'); favBtn.appendChild(svg(fav ? ICON.heartFill(18) : ICON.heart(18)));
   row.appendChild(favBtn);
   // Add to a playlist — opens the picker for this upload as a single entry.
-  const addP = el('div', `width:32px;height:32px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer;color:${c.sub};`, { title: t.tipAddToPlaylist, onClick: () => addToPlaylistSheet([{ kind: 'local', uploadId: u.id }]) });
+  const addP = el('div', `width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer;color:${c.sub};`, { title: t.tipAddToPlaylist, onClick: () => addToPlaylistSheet([{ kind: 'local', uploadId: u.id }]) });
   addP.classList.add('hoverable'); addP.appendChild(svg(ICON.addToPlaylist(18)));
   row.appendChild(addP);
   // Rename (in-popup prompt sheet — native prompt() doesn't work in MV3 popups).
-  const ren = el('div', `width:32px;height:32px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer;color:${c.sub};`, { title: t.renameTelawa, onClick: () => {
+  const ren = el('div', `width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer;color:${c.sub};`, { title: t.renameTelawa, onClick: () => {
     promptSheet({ title: t.renameTelawa, value: u.name, placeholder: t.telawaNamePlaceholder, onSubmit: (name) => { if (name != null && name.trim()) renameUploadById(u.id, name); } });
   }});
   ren.classList.add('hoverable'); ren.appendChild(svg(ICON.pencil(17)));
   row.appendChild(ren);
   // Delete (in-popup confirm sheet — native confirm() doesn't work in MV3 popups).
-  const del = el('div', `width:32px;height:32px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer;color:${c.sub};`, { title: t.deleteTelawa, onClick: () => {
+  const del = el('div', `width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer;color:${c.sub};`, { title: t.deleteTelawa, onClick: () => {
     confirmSheet({ title: t.deleteTelawa, message: t.deleteTelawaConfirm(u.name), confirmLabel: t.delete, danger: true, onConfirm: () => deleteUploadById(u.id) });
   }});
   del.classList.add('hoverable'); del.appendChild(svg(ICON.trash(17)));
@@ -2916,18 +2956,18 @@ function playerScreen() {
   // its content top), so the whole now-playing scene — pattern, glow, avatar —
   // scrolls away as one piece. A screen-pinned pattern with content sliding over
   // it reads as the shapes drifting against the page.
-  const ambient = el('div', `position:absolute;top:0;left:0;right:0;height:300px;pointer-events:none;background:radial-gradient(ellipse 350px 265px at 50% 64px, ${ambientTint} 0%, transparent 72%);`);
+  const ambient = el('div', `position:absolute;top:0;left:0;right:0;height:300px;pointer-events:none;background:radial-gradient(ellipse 350px 265px at 50% 56px, ${ambientTint} 0%, transparent 72%);`);
   // Khatam lattice woven into the ambient wash: the star tessellation shows only
   // inside a radial mask around the avatar, so the now-playing scene sits on a
   // halo of Islamic geometry that dissolves into the plain background.
-  const geoMask = 'radial-gradient(ellipse 300px 230px at 50% 58px, #000 0%, transparent 74%)';
-  const geoTint = state.isLive ? '#e0483b' + (state.theme === 'dark' ? '30' : '26') : c.accentText + (state.theme === 'dark' ? '30' : '22');
+  const geoMask = 'radial-gradient(ellipse 300px 230px at 50% 52px, #000 0%, transparent 74%)';
+  const geoTint = state.isLive ? '#e0483b' + (state.theme === 'dark' ? '30' : '2e') : c.accentText + (state.theme === 'dark' ? '30' : '2a');
   const geo = el('div', `position:absolute;top:0;left:0;right:0;height:300px;pointer-events:none;background:${geoTileBg(geoTint)};-webkit-mask-image:${geoMask};mask-image:${geoMask};`);
 
   const head = el('div', `display:flex;align-items:center;gap:12px;padding:16px 16px 14px;border-bottom:1px solid ${c.line};`);
   const back = el('div', `width:34px;height:34px;border-radius:9px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.sub};`, { title: t.tipBack, onClick: () => go(playerBackTarget()) }); back.classList.add('hoverable'); back.appendChild(svg(ICON.back(t.rtl)));
   head.appendChild(back); head.appendChild(frag(APP_LOGO(36, 10)).firstChild);
-  const ht = el('div', 'flex:1;'); ht.appendChild(el('div', `font-size:17px;font-weight:700;color:${c.text};`, { text: 'Quranify' })); ht.appendChild(el('div', `font-size:12px;color:${c.faint};`, { text: t.subtitle })); head.appendChild(ht);
+  const ht = el('div', 'flex:1;'); ht.appendChild(el('div', `font-size:16px;font-weight:700;color:${c.text};`, { text: 'Quranify' })); ht.appendChild(el('div', `font-size:12.5px;color:${c.faint};`, { text: t.subtitle })); head.appendChild(ht);
   // Favorite (heart) — pins the current reciter+surah pair. A live stream isn't a
   // reciter+surah pair, so there's nothing to favorite — hide the heart entirely.
   if (!state.isLive) {
@@ -2950,41 +2990,44 @@ function playerScreen() {
   const scroll = el('div', 'flex:1;overflow-y:auto;position:relative;'); scroll.className = 'qscroll qfademask';
   scroll.appendChild(ambient); scroll.appendChild(geo);
 
-  const top = el('div', 'position:relative;padding:16px 22px 12px;text-align:center;');
+  // Sizing note: avatar 92 (was 104) + the tightened margins below pull the whole
+  // now-playing stack up just enough that the ayah card's top edge peeks above
+  // the fold — half-visible content is the scroll cue the fade mask alone wasn't.
+  const top = el('div', 'position:relative;padding:12px 22px 10px;text-align:center;');
   const isLocal = isLocalId(state.reciterId);
   const localU = isLocal ? uploadById(state.reciterId) : null;
   // Avatar: live radio = red broadcast; local upload = upload glyph; else reciter initials.
   let av;
   if (state.isLive) {
-    av = el('div', `width:104px;height:104px;border-radius:50%;margin:0 auto;background:#c0473c;display:flex;align-items:center;justify-content:center;color:#fff;box-shadow:0 12px 32px -8px rgba(192,71,60,0.45);`);
-    av.appendChild(svg(ICON.radio(46)));
+    av = el('div', `width:92px;height:92px;border-radius:50%;margin:0 auto;background:#c0473c;display:flex;align-items:center;justify-content:center;color:#fff;box-shadow:0 12px 32px -8px rgba(192,71,60,0.45);`);
+    av.appendChild(svg(ICON.radio(42)));
   } else if (isLocal) {
     // Rounded square (a "squircle") matches the upload tiles used in every list,
     // so a local recitation reads as the same kind of thing on the player as in
     // the list — circles are reserved for people (reciters).
-    av = el('div', `width:104px;height:104px;border-radius:28px;margin:0 auto;background:${c.accentSoft};display:flex;align-items:center;justify-content:center;color:${c.accentText};box-shadow:0 12px 30px -8px ${c.glow};`);
-    av.appendChild(svg(ICON.upload(44)));
+    av = el('div', `width:92px;height:92px;border-radius:24px;margin:0 auto;background:${c.accentSoft};display:flex;align-items:center;justify-content:center;color:${c.accentText};box-shadow:0 12px 30px -8px ${c.glow};`);
+    av.appendChild(svg(ICON.upload(40)));
   } else {
-    av = avatarArtNode(reciterIndex(state.reciterId), 104, 34, reciterInitials());
+    av = avatarArtNode(reciterIndex(state.reciterId), 92, 30, reciterInitials());
     av.style.boxShadow = `0 12px 32px -8px ${c.shadow}`;
   }
   const title = state.isLive ? t.radioTitle : (isLocal ? (localU ? localU.name : t.myTelawat) : reciterName());
   const subtitle = state.isLive ? t.radioSub : (isLocal ? t.myTelawat : L().surahLabel(surahName()));
-  const rn = el('div', `font-size:${state.isLive ? 16 : 18}px;font-weight:700;color:${c.text};margin-top:12px;`, { text: title });
+  const rn = el('div', `font-size:${state.isLive ? 16 : 18}px;font-weight:700;color:${c.text};margin-top:10px;`, { text: title });
   // For a built-in reciter the surah line is a TAP TARGET: it opens the surah picker
   // for this reciter, so the user can switch surahs without going Back. Live radio
   // and local uploads have no surah list, so their line stays plain text.
   const surahTappable = !state.isLive && !isLocal;
   const sn = surahTappable
-    ? el('div', `display:inline-flex;align-items:center;gap:5px;margin-top:4px;padding:4px 12px;border-radius:20px;background:${c.chipBg};border:1px solid ${c.line2};font-size:13.5px;font-weight:600;color:${c.accentText};cursor:pointer;`, { onClick: () => goPickSurah(state.reciterId) })
-    : el('div', `font-size:14px;color:${c.sub};margin-top:2px;`, { text: subtitle });
+    ? el('div', `display:inline-flex;align-items:center;gap:4px;margin-top:4px;padding:4px 12px;border-radius:20px;background:${c.chipBg};border:1px solid ${c.line2};font-size:13.5px;font-weight:600;color:${c.accentText};cursor:pointer;`, { onClick: () => goPickSurah(state.reciterId) })
+    : el('div', `font-size:14.5px;color:${c.sub};margin-top:2px;`, { text: subtitle });
   let snName = null;
   if (surahTappable) { snName = el('span', '', { text: surahName() }); sn.appendChild(snName); sn.appendChild(svg(ICON.chevDown(14))); }
   // Wrap the avatar in a soft accent halo so the "now playing" art reads as the
   // clear focal point of the screen. The halo is a faint radial accent glow sized
   // a little larger than the avatar; av itself keeps its identity for in-place
   // patching (patchPlayerHeader still mutates refs.playerAvatar directly).
-  const halo = el('div', `position:relative;width:128px;height:128px;margin:0 auto;display:flex;align-items:center;justify-content:center;`);
+  const halo = el('div', `position:relative;width:114px;height:114px;margin:0 auto;display:flex;align-items:center;justify-content:center;`);
   const haloGlow = el('div', `position:absolute;inset:0;border-radius:50%;background:radial-gradient(circle at center, ${c.glow} 0%, transparent 68%);`);
   halo.appendChild(haloGlow);
   av.style.margin = '0';            // centering is now the halo's job
@@ -2994,18 +3037,18 @@ function playerScreen() {
   // Always-visible chip when there's no verse-timing data (built-in noSync reciters
   // AND local uploads, which never have segment data), so the missing sync is explained.
   const noSyncOn = isLocal || (!state.isLive && reciterById(state.reciterId).noSync);
-  const nosync = el('div', `display:${noSyncOn ? 'inline-flex' : 'none'};align-items:center;gap:5px;margin-top:8px;padding:4px 10px;border-radius:20px;background:${c.chipBg};border:1px solid ${c.line2};font-size:11px;font-weight:600;color:${c.faint};`, { text: t.noSyncBadge });
+  const nosync = el('div', `display:${noSyncOn ? 'inline-flex' : 'none'};align-items:center;gap:4px;margin-top:8px;padding:4px 10px;border-radius:20px;background:${c.chipBg};border:1px solid ${c.line2};font-size:11.5px;font-weight:600;color:${c.faint};`, { text: t.noSyncBadge });
   top.appendChild(nosync);
   refs.playerAvatar = av; refs.playerReciter = rn; refs.playerSurah = sn; refs.playerNoSync = nosync;
 
-  const wave = el('div', 'display:flex;align-items:flex-end;justify-content:center;gap:3px;height:30px;margin:12px 0 4px;');
+  const wave = el('div', 'display:flex;align-items:flex-end;justify-content:center;gap:3px;height:30px;margin:10px 0 2px;');
   waveHeights.forEach((h, i) => wave.appendChild(el('span', `width:3px;border-radius:3px;background:${c.accent};height:${h}px;transform-origin:bottom;animation:qwave ${(0.8 + (i % 4) * 0.1).toFixed(2)}s ease-in-out infinite;animation-delay:${(-(i % 7) * 0.13).toFixed(2)}s;animation-play-state:${state.playing ? 'running' : 'paused'};`)));
   top.appendChild(wave); refs.wave = wave;
 
   // Force LTR for the scrubber: elapsed-left / duration-right and left-to-right fill
   // is the universal audio convention, even when the app UI is RTL.
-  const prog = el('div', 'display:flex;align-items:center;gap:10px;margin-top:14px;direction:ltr;');
-  const elapsed = el('span', `font-size:12px;color:${c.faint};width:34px;text-align:left;`, { text: fmt(state.elapsed) });
+  const prog = el('div', 'display:flex;align-items:center;gap:10px;margin-top:12px;direction:ltr;');
+  const elapsed = el('span', `font-size:12.5px;color:${c.faint};width:34px;text-align:left;`, { text: fmt(state.elapsed) });
   // The visible track is thin (6px), but the interactive area is a taller transparent
   // wrapper so the seek target is easy to hit. Seek math uses the inner track's rect.
   const bar = el('div', `flex:1;height:6px;background:${c.track};border-radius:6px;position:relative;transition:height .12s ease;`);
@@ -3015,7 +3058,7 @@ function playerScreen() {
   // The knob grows on hover/drag (set via CSS class) so grabbing it feels physical.
   const knob = el('div', `position:absolute;top:50%;transform:translate(-50%,-50%);left:${pct};width:14px;height:14px;border-radius:50%;background:#fff;border:3px solid ${c.accent};box-shadow:0 1px 4px rgba(0,0,0,0.3);transition:width .12s ease,height .12s ease;`);
   bar.appendChild(fill); bar.appendChild(knob); hit.appendChild(bar);
-  const dur = el('span', `font-size:12px;color:${c.faint};width:34px;text-align:right;`, { text: fmt(state.duration) });
+  const dur = el('span', `font-size:12.5px;color:${c.faint};width:34px;text-align:right;`, { text: fmt(state.duration) });
   prog.appendChild(elapsed); prog.appendChild(hit); prog.appendChild(dur);
   refs.elapsed = elapsed; refs.duration = dur; refs.fill = fill; refs.knob = knob;
   // --- Draggable scrubbing -------------------------------------------------
@@ -3050,9 +3093,9 @@ function playerScreen() {
   hit.addEventListener('pointercancel', () => { state.scrubbing = false; knob.style.width = '14px'; knob.style.height = '14px'; bar.style.height = '6px'; patchProgress(); });
   // Live radio has no timeline — replace the scrubber with a "● LIVE" pill.
   if (state.isLive) {
-    const live = el('div', 'display:flex;align-items:center;justify-content:center;gap:7px;margin-top:16px;');
+    const live = el('div', 'display:flex;align-items:center;justify-content:center;gap:8px;margin-top:12px;');
     live.appendChild(el('span', 'width:8px;height:8px;border-radius:50%;background:#e0483b;animation:qpulse 1.4s ease-in-out infinite;'));
-    live.appendChild(el('span', `font-size:13px;font-weight:700;letter-spacing:0.6px;color:#e0483b;`, { text: t.liveLabel }));
+    live.appendChild(el('span', `font-size:13.5px;font-weight:700;letter-spacing:0.6px;color:#e0483b;`, { text: t.liveLabel }));
     top.appendChild(live);
   } else {
     top.appendChild(prog);
@@ -3060,7 +3103,7 @@ function playerScreen() {
 
   // Transport is conventionally LTR (prev on the left, next on the right) even when
   // the UI is RTL — so force LTR on the controls row.
-  const ctrls = el('div', 'display:flex;align-items:center;justify-content:center;gap:16px;margin-top:14px;direction:ltr;');
+  const ctrls = el('div', 'display:flex;align-items:center;justify-content:center;gap:16px;margin-top:12px;direction:ltr;');
   const prevSurahBtn = el('div', `width:40px;height:40px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.sub};`, { onClick: () => gotoSurah(-1) }); prevSurahBtn.classList.add('hoverable'); prevSurahBtn.appendChild(svg(ICON.prevTrack(22)));
   const sb1 = el('div', `width:46px;height:46px;border-radius:50%;border:1.6px solid ${c.line2};display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.text};position:relative;`, { onClick: () => skip(-15) }); sb1.classList.add('hoverable'); sb1.appendChild(svg(ICON.skipBack)); sb1.appendChild(el('span', `position:absolute;font-size:8.5px;font-weight:700;color:${c.text};margin-top:2px;`, { text: '15' }));
   const playBtn = el('div', `width:72px;height:72px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 10px 26px -6px ${c.glow}, 0 4px 12px -4px ${c.shadow};`, { onClick: togglePlay });
@@ -3083,8 +3126,8 @@ function playerScreen() {
   // value lives in the background, so it also applies while the popup is closed
   // and follows the global Alt+Shift+↑/↓/M shortcuts. Forced LTR like the seek
   // bar: left-to-right growth is the universal volume convention.
-  const volWrap = el('div', 'display:flex;align-items:center;justify-content:center;margin-top:8px;direction:ltr;min-height:36px;');
-  const volBtn = el('div', `width:36px;height:36px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.sub};flex:none;`, { title: t.tipVolume, onClick: () => { state.volOpen = !state.volOpen; renderVolPanel(); } });
+  const volWrap = el('div', 'display:flex;align-items:center;justify-content:center;margin-top:6px;direction:ltr;min-height:36px;');
+  const volBtn = el('div', `width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.sub};flex:none;`, { title: t.tipVolume, onClick: () => { state.volOpen = !state.volOpen; renderVolPanel(); } });
   volBtn.classList.add('hoverable');
   volBtn.appendChild(svg(volIcon(19)));
   const volPanel = el('div', 'display:flex;align-items:center;overflow:hidden;transition:max-width .28s cubic-bezier(.22,1,.36,1), opacity .22s ease;');
@@ -3121,7 +3164,7 @@ function playerScreen() {
   // lone upload) — the background computes that truth (snapshot.upNext).
   refs.upNextWrap = null; refs.upNextName = null;
   if (!state.isLive) {
-    const un = el('div', `display:${state.upNext ? 'inline-flex' : 'none'};align-items:center;gap:7px;margin:8px auto 0;padding:5px 13px;border-radius:20px;background:${c.chipBg};border:1px solid ${c.line2};max-width:88%;`);
+    const un = el('div', `display:${state.upNext ? 'inline-flex' : 'none'};align-items:center;gap:8px;margin:6px auto 0;padding:5px 13px;border-radius:20px;background:${c.chipBg};border:1px solid ${c.line2};max-width:88%;`);
     const ic = el('span', `display:flex;color:${c.accentText};flex:none;`); ic.appendChild(svg(ICON.nextTrack(13)));
     un.appendChild(ic);
     const nm = el('span', `font-size:11.5px;font-weight:600;color:${c.sub};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;`, { text: state.upNext ? t.upNext(state.upNext.title) : '' });
@@ -3140,7 +3183,7 @@ function playerScreen() {
   // it in those modes. To change surah, the surah name above is a tappable chip that
   // opens the surah picker — so no separate quick-surah section is needed.
   if (!state.isLive && !isLocal) {
-    const ayahCard = el('div', `margin:6px 18px 4px;padding:18px;background:${c.panel2};border:1px solid ${c.line2};border-radius:16px;box-shadow:${cardShadow(0.8)};`);
+    const ayahCard = el('div', `margin:8px 18px 4px;padding:18px;background:${c.panel2};border:1px solid ${c.line2};border-radius:16px;box-shadow:${cardShadow(0.8)};`);
     scroll.appendChild(ayahCard); refs.ayahCard = ayahCard;
     fillAyahCard();
   }
@@ -3155,7 +3198,7 @@ function playerScreen() {
   // Pinned footer (not part of the scroll): Sleep / Repeat / Shuffle stay reachable
   // no matter how far the ayah card or Support section scrolls. Opaque panel bg +
   // top shadow so scrolled content visibly slides underneath it.
-  const tools = el('div', `display:flex;gap:9px;padding:11px 18px 12px;border-top:1px solid ${c.line};background:${c.panel};box-shadow:0 -6px 20px -8px ${c.shadow};`);
+  const tools = el('div', `display:flex;gap:8px;padding:11px 18px 12px;border-top:1px solid ${c.line};background:${c.panel};box-shadow:0 -6px 20px -8px ${c.shadow};`);
   const toolPill = (icon, labelText, active, onClick) => {
     const pill = el('div', `flex:1;display:flex;flex-direction:column;align-items:center;gap:6px;padding:12px 4px;border-radius:14px;cursor:pointer;border:1.5px solid ${active ? c.accentText : c.line2};background:${active ? c.accentSoft : c.chipBg};color:${active ? c.accentText : c.sub};`, { onClick });
     pill.classList.add('hoverable', 'qrow');
@@ -3209,7 +3252,7 @@ function fillAyahCard() {
     err.appendChild(ic);
     const etxt = el('div', 'flex:1;min-width:0;');
     etxt.appendChild(el('div', `font-size:13.5px;font-weight:600;color:${c.text};`, { text: t.loadErrorTitle }));
-    etxt.appendChild(el('div', `font-size:12px;color:${c.faint};margin-top:1px;`, { text: t.loadErrorNote }));
+    etxt.appendChild(el('div', `font-size:12.5px;color:${c.faint};margin-top:1px;`, { text: t.loadErrorNote }));
     err.appendChild(etxt);
     const retry = el('div', `flex:none;padding:7px 14px;border-radius:20px;background:${c.accent};color:#fff;font-size:12.5px;font-weight:600;cursor:pointer;`, { text: t.retry, onClick: () => play({}) });
     retry.classList.add('hoverable');
@@ -3224,7 +3267,7 @@ function fillAyahCard() {
   card.appendChild(hdr);
   if (noSync) {
     const badge = el('div', `display:flex;align-items:center;gap:6px;margin-bottom:10px;padding:7px 10px;border-radius:9px;background:${c.chipBg};border:1px solid ${c.line2};`);
-    badge.appendChild(el('span', `font-size:11px;font-weight:700;color:${c.accentText};white-space:nowrap;`, { text: t.noSyncBadge }));
+    badge.appendChild(el('span', `font-size:11.5px;font-weight:700;color:${c.accentText};white-space:nowrap;`, { text: t.noSyncBadge }));
     badge.appendChild(el('span', `font-size:11.5px;color:${c.faint};line-height:1.4;`, { text: t.noSyncNote }));
     card.appendChild(badge);
   }
@@ -3233,7 +3276,7 @@ function fillAyahCard() {
     if (vlang.tid && v.translation) {
       // Mushaf-style rule between the verse and its translation: hairlines meeting
       // at a small 8-point star, echoing the ayah-marker rosette.
-      const rule = el('div', 'display:flex;align-items:center;gap:9px;margin:12px 0 10px;');
+      const rule = el('div', 'display:flex;align-items:center;gap:8px;margin:12px 0 10px;');
       const hair = (toDir) => el('div', `flex:1;height:1px;background:linear-gradient(to ${toDir}, transparent 0%, ${c.line2} 100%);`);
       const star = el('div', `width:11px;height:11px;flex:none;color:${c.accentText};opacity:0.7;`);
       star.innerHTML = `<svg viewBox="0 0 100 100" width="100%" height="100%"><g fill="none" stroke="currentColor" stroke-width="7"><rect x="22" y="22" width="56" height="56"/><rect x="22" y="22" width="56" height="56" transform="rotate(45 50 50)"/></g></svg>`;
@@ -3245,7 +3288,7 @@ function fillAyahCard() {
     // total>0 but no verse yet = waiting for sync; versesSurah matching but empty =
     // still fetching; otherwise nothing has played, so prompt to press play.
     const waiting = state.versesSurah === state.surahNum;
-    card.appendChild(el('div', `font-size:13px;color:${c.faint};`, { text: total ? '' : (state.status === 'loading' || waiting ? t.loadingVerses : t.pressPlay) }));
+    card.appendChild(el('div', `font-size:13.5px;color:${c.faint};`, { text: total ? '' : (state.status === 'loading' || waiting ? t.loadingVerses : t.pressPlay) }));
   }
 }
 function patchAyahCard() { if (state.screen === 'player') fillAyahCard(); }
@@ -3376,8 +3419,8 @@ function confirmSheet({ title, message, confirmLabel, onConfirm, danger }) {
   sheet.appendChild(el('div', `font-size:16px;font-weight:700;color:${c.text};margin-bottom:8px;`, { text: title }));
   if (message) sheet.appendChild(el('div', `font-size:13.5px;color:${c.sub};line-height:1.5;margin-bottom:16px;`, { text: message }));
   const btns = el('div', 'display:flex;gap:10px;margin-top:6px;');
-  const cancel = el('div', `flex:1;text-align:center;padding:13px;border-radius:12px;background:${c.chipBg};border:1px solid ${c.line2};color:${c.text};font-size:14px;font-weight:600;cursor:pointer;`, { text: t.cancel, onClick: closeModalSheet }); cancel.classList.add('hoverable');
-  const ok = el('div', `flex:1;text-align:center;padding:13px;border-radius:12px;background:${danger ? '#c0473c' : c.accent};color:#fff;font-size:14px;font-weight:600;cursor:pointer;`, { text: confirmLabel || t.confirm, onClick: () => { closeModalSheet(); onConfirm && onConfirm(); } }); ok.classList.add('hoverable');
+  const cancel = el('div', `flex:1;text-align:center;padding:13px;border-radius:12px;background:${c.chipBg};border:1px solid ${c.line2};color:${c.text};font-size:14.5px;font-weight:600;cursor:pointer;`, { text: t.cancel, onClick: closeModalSheet }); cancel.classList.add('hoverable');
+  const ok = el('div', `flex:1;text-align:center;padding:13px;border-radius:12px;background:${danger ? '#c0473c' : c.accent};color:#fff;font-size:14.5px;font-weight:600;cursor:pointer;`, { text: confirmLabel || t.confirm, onClick: () => { closeModalSheet(); onConfirm && onConfirm(); } }); ok.classList.add('hoverable');
   btns.appendChild(cancel); btns.appendChild(ok);
   sheet.appendChild(btns);
   overlay.appendChild(sheet); overlay.id = 'modalSheet'; app.appendChild(overlay);
@@ -3398,8 +3441,8 @@ function promptSheet({ title, value, placeholder, onSubmit }) {
   const submit = () => { const v = input.value; closeModalSheet(); onSubmit && onSubmit(v); };
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
   const btns = el('div', 'display:flex;gap:10px;margin-top:16px;');
-  const cancel = el('div', `flex:1;text-align:center;padding:13px;border-radius:12px;background:${c.chipBg};border:1px solid ${c.line2};color:${c.text};font-size:14px;font-weight:600;cursor:pointer;`, { text: t.cancel, onClick: closeModalSheet }); cancel.classList.add('hoverable');
-  const ok = el('div', `flex:1;text-align:center;padding:13px;border-radius:12px;background:${c.accent};color:#fff;font-size:14px;font-weight:600;cursor:pointer;`, { text: t.save, onClick: submit }); ok.classList.add('hoverable');
+  const cancel = el('div', `flex:1;text-align:center;padding:13px;border-radius:12px;background:${c.chipBg};border:1px solid ${c.line2};color:${c.text};font-size:14.5px;font-weight:600;cursor:pointer;`, { text: t.cancel, onClick: closeModalSheet }); cancel.classList.add('hoverable');
+  const ok = el('div', `flex:1;text-align:center;padding:13px;border-radius:12px;background:${c.accent};color:#fff;font-size:14.5px;font-weight:600;cursor:pointer;`, { text: t.save, onClick: submit }); ok.classList.add('hoverable');
   btns.appendChild(cancel); btns.appendChild(ok);
   sheet.appendChild(btns);
   overlay.appendChild(sheet); overlay.id = 'modalSheet'; app.appendChild(overlay);
@@ -3447,7 +3490,7 @@ function addToPlaylistSheet(entries, opts) {
     const items = playlistItems(id) || [];
     const present = entries.filter((e) => items.some((x) => sameEntry(x, e))).length;
     const allIn = present === entries.length;
-    const row = el('div', `display:flex;align-items:center;gap:13px;padding:11px 12px;border-radius:13px;cursor:pointer;`);
+    const row = el('div', `display:flex;align-items:center;gap:12px;padding:11px 12px;border-radius:13px;cursor:pointer;`);
     row.classList.add('hoverable', 'qrow');
     // Tile: heart for favorites, the mosaic cover for playlists (same art as the hub).
     let tile;
@@ -3463,7 +3506,7 @@ function addToPlaylistSheet(entries, opts) {
     const sub = multi
       ? (present ? `${present}/${entries.length} ${t.alreadyInList.toLowerCase()}` : t.playlistCount(playlistCount(id)))
       : t.playlistCount(playlistCount(id));
-    mid.appendChild(el('div', `font-size:12px;color:${c.sub};margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: sub }));
+    mid.appendChild(el('div', `font-size:12.5px;color:${c.sub};margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: sub }));
     row.appendChild(mid);
     // Trailing state: single -> toggle check; multi -> plus / all-in check.
     const box = el('div', `width:26px;height:26px;border-radius:8px;display:flex;align-items:center;justify-content:center;flex:none;border:1.8px solid ${allIn ? c.accent : c.line2};background:${allIn ? c.accent : 'transparent'};color:#fff;`);
@@ -3495,7 +3538,7 @@ function addToPlaylistSheet(entries, opts) {
   rebuildRows();
 
   // "New playlist" — creates a list and immediately adds the entries to it.
-  const newBtn = el('div', `display:flex;align-items:center;gap:13px;margin:6px 18px 2px;padding:13px 12px;border-radius:13px;border:1.5px dashed ${c.accent};color:${c.accentText};cursor:pointer;flex:none;`, { onClick: () => {
+  const newBtn = el('div', `display:flex;align-items:center;gap:12px;margin:6px 18px 2px;padding:13px 12px;border-radius:13px;border:1.5px dashed ${c.accent};color:${c.accentText};cursor:pointer;flex:none;`, { onClick: () => {
     promptSheet({ title: t.createPlaylist, placeholder: t.playlistNamePlaceholder, onSubmit: (name) => {
       const p = createPlaylist(name);
       let added = 0; entries.forEach((e) => { if (addEntryToPlaylist(p.id, e)) added++; });
@@ -3512,7 +3555,7 @@ function addToPlaylistSheet(entries, opts) {
   sheet.appendChild(newBtn);
 
   // Done — closes the sheet (changes are already applied live).
-  const done = el('div', `margin:12px 18px 0;text-align:center;padding:13px;border-radius:12px;background:${c.accent};color:#fff;font-size:14px;font-weight:600;cursor:pointer;flex:none;`, { text: t.done, onClick: closeModalSheet }); done.classList.add('hoverable');
+  const done = el('div', `margin:12px 18px 0;text-align:center;padding:13px;border-radius:12px;background:${c.accent};color:#fff;font-size:14.5px;font-weight:600;cursor:pointer;flex:none;`, { text: t.done, onClick: closeModalSheet }); done.classList.add('hoverable');
   sheet.appendChild(done);
 
   overlay.appendChild(sheet); overlay.id = 'modalSheet'; app.appendChild(overlay);
@@ -3539,7 +3582,7 @@ function themeSegment() {
   const seg = el('div', `display:flex;gap:4px;padding:4px;border-radius:14px;background:${c.chipBg};border:1px solid ${c.line2};`);
   const mk = (mode, label, icon) => {
     const active = state.theme === mode;
-    const half = el('div', `flex:1;display:flex;align-items:center;justify-content:center;gap:7px;padding:9px 6px;border-radius:11px;cursor:pointer;font-size:13px;font-weight:600;color:${active ? '#fff' : c.sub};background:${active ? accentGradient() : 'transparent'};box-shadow:${active ? cardShadow(0.6) : 'none'};`, { onClick: () => { if (state.theme === mode) return; state.theme = mode; savePersisted(); state._fadeBuild = true; buildScreen(); } });
+    const half = el('div', `flex:1;display:flex;align-items:center;justify-content:center;gap:8px;padding:9px 6px;border-radius:11px;cursor:pointer;font-size:13.5px;font-weight:600;color:${active ? '#fff' : c.sub};background:${active ? accentGradient() : 'transparent'};box-shadow:${active ? cardShadow(0.6) : 'none'};`, { onClick: () => { if (state.theme === mode) return; state.theme = mode; savePersisted(); state._fadeBuild = true; buildScreen(); } });
     half.classList.add('hoverable');
     half.appendChild(svg(icon(active ? '#fff' : c.sub)));
     half.appendChild(el('span', '', { text: label }));
@@ -3585,16 +3628,16 @@ function settingsScreen() {
   const divider = () => el('div', `height:1px;background:${c.line2};margin:0 14px;`);
   const chipRow = (title, options, selected, onPick, labels) => {
     const wrap = el('div', 'padding:12px 14px;');
-    wrap.appendChild(el('div', `font-size:14px;font-weight:500;color:${c.text};margin-bottom:10px;`, { text: title }));
+    wrap.appendChild(el('div', `font-size:14.5px;font-weight:500;color:${c.text};margin-bottom:10px;`, { text: title }));
     const chips = el('div', 'display:flex;gap:8px;flex-wrap:wrap;');
-    options.forEach((name, i) => { const active = selected === name; const setChip = el('div', `padding:8px 15px;border-radius:20px;font-size:13px;font-weight:500;cursor:pointer;border:1.5px solid ${active ? c.accentText : c.chipBorder};color:${active ? c.accentText : c.sub};background:${active ? c.accentSoft : c.chipBg};`, { text: (labels && labels[i]) || name, onClick: () => onPick(name) }); setChip.classList.add('qchip'); chips.appendChild(setChip); });
+    options.forEach((name, i) => { const active = selected === name; const setChip = el('div', `padding:8px 15px;border-radius:20px;font-size:13.5px;font-weight:500;cursor:pointer;border:1.5px solid ${active ? c.accentText : c.chipBorder};color:${active ? c.accentText : c.sub};background:${active ? c.accentSoft : c.chipBg};`, { text: (labels && labels[i]) || name, onClick: () => onPick(name) }); setChip.classList.add('qchip'); chips.appendChild(setChip); });
     wrap.appendChild(chips); return wrap;
   };
 
   // A toggle row whose switch updates itself in place (no screen rebuild).
   const togRow = (title, sub, getVal, onToggle) => {
     const row = el('div', 'display:flex;align-items:center;gap:12px;padding:14px;');
-    const txt = el('div', 'flex:1;'); txt.appendChild(el('div', `font-size:14px;font-weight:500;color:${c.text};`, { text: title })); txt.appendChild(el('div', `font-size:12px;color:${c.faint};margin-top:1px;`, { text: sub }));
+    const txt = el('div', 'flex:1;'); txt.appendChild(el('div', `font-size:14.5px;font-weight:500;color:${c.text};`, { text: title })); txt.appendChild(el('div', `font-size:12.5px;color:${c.faint};margin-top:1px;`, { text: sub }));
     const tog = makeToggle(getVal(), () => { onToggle(); tog._setOn(getVal()); });
     row.appendChild(txt); row.appendChild(tog);
     return row;
@@ -3605,13 +3648,13 @@ function settingsScreen() {
   // Theme — a segmented Light/Dark control (clearer than a bare toggle, and it
   // previews both options). Flipping recolours the whole UI, so it rebuilds.
   const trow = el('div', 'padding:13px 14px 14px;');
-  trow.appendChild(el('div', `font-size:14px;font-weight:500;color:${c.text};margin-bottom:11px;`, { text: t.theme || t.darkMode }));
+  trow.appendChild(el('div', `font-size:14.5px;font-weight:500;color:${c.text};margin-bottom:11px;`, { text: t.theme || t.darkMode }));
   trow.appendChild(themeSegment());
   c1.appendChild(trow);
   c1.appendChild(divider());
   // Accent color — a row of tappable swatches that recolor the whole app.
   const arow = el('div', 'padding:13px 14px 15px;');
-  arow.appendChild(el('div', `font-size:14px;font-weight:500;color:${c.text};margin-bottom:12px;`, { text: t.accentColor || 'Accent color' }));
+  arow.appendChild(el('div', `font-size:14.5px;font-weight:500;color:${c.text};margin-bottom:12px;`, { text: t.accentColor || 'Accent color' }));
   arow.appendChild(accentSwatchRow());
   c1.appendChild(arow);
   scroll.appendChild(c1);
@@ -3633,7 +3676,7 @@ function settingsScreen() {
 
   // Support CTA lives at the BOTTOM now — settings come first, the ask comes after.
   scroll.appendChild(kofiButton('24px 0 6px'));
-  scroll.appendChild(el('div', `text-align:center;font-size:12px;color:${c.label};margin-top:14px;`, { text: t.version }));
+  scroll.appendChild(el('div', `text-align:center;font-size:12.5px;color:${c.label};margin-top:14px;`, { text: t.version }));
   root.appendChild(scroll);
   return root;
 }
@@ -3642,7 +3685,7 @@ function patchToast() {
   const node = refs.toast; if (!node) return;
   const c = T();
   if (!state.toast) { node.style.display = 'none'; node.innerHTML = ''; return; }
-  node.style.cssText = `position:absolute;bottom:18px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:11px;max-width:92%;background:${c.toastBg};color:#fff;font-size:13px;font-weight:500;padding:10px 18px;border-radius:22px;box-shadow:0 8px 22px rgba(0,0,0,0.4);white-space:nowrap;z-index:80;animation:qtoast .25s ease;`;
+  node.style.cssText = `position:absolute;bottom:18px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:12px;max-width:92%;background:${c.toastBg};color:#fff;font-size:13.5px;font-weight:500;padding:10px 18px;border-radius:22px;box-shadow:0 8px 22px rgba(0,0,0,0.4);white-space:nowrap;z-index:80;animation:qtoast .25s ease;`;
   node.innerHTML = '';
   node.appendChild(el('span', 'overflow:hidden;text-overflow:ellipsis;min-width:0;', { text: state.toast }));
   if (state.toastUndo) {

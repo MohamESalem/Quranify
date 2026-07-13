@@ -10,7 +10,9 @@
   * { box-sizing: border-box; }
   html, body { margin: 0; padding: 0; }
   body {
-    font-family: 'Poppins', system-ui, sans-serif;
+    /* Poppins carries Latin; Arabic-script glyphs (Arabic/Urdu UI) fall through
+     * to the bundled Noto Sans Arabic so both scripts share one weight rhythm. */
+    font-family: 'Poppins', 'Noto Sans Arabic', system-ui, sans-serif;
     -webkit-font-smoothing: antialiased;
     width: 384px;
     height: 600px; /* Chrome's popup maximum is 800x600 — use the full height */
@@ -18,8 +20,19 @@
     background: #11171a; /* dark default; popup.js sets the active theme on boot */
   }
   .qscroll::-webkit-scrollbar { width: 6px; }
-  .qscroll::-webkit-scrollbar-thumb { background: #33433f; border-radius: 8px; }
+  /* Thumb colour follows the active theme (set on #app by popup.js) — the old
+   * hard-coded dark slate floated oddly on the light theme's white lists. */
+  .qscroll::-webkit-scrollbar-thumb { background: var(--scrollThumb, #33433f); border-radius: 8px; }
   .qscroll::-webkit-scrollbar-track { background: transparent; }
+
+  /* Keyboard focus: an accent ring on the focused control, but ONLY for keyboard
+   * navigation (:focus-visible) — mouse clicks never show it. --focusRing follows
+   * the active accent (set on #app by popup.js). */
+  [tabindex]:focus-visible, input:focus-visible {
+    outline: 2px solid var(--focusRing, #3fae6b);
+    outline-offset: 2px;
+  }
+  [tabindex]:focus:not(:focus-visible) { outline: none; }
   @keyframes qwave { 0%,100% { transform: scaleY(0.35); } 50% { transform: scaleY(1); } }
   @keyframes qtoast { 0% { transform: translateX(-50%) translateY(12px); opacity: 0; } 100% { transform: translateX(-50%) translateY(0); opacity: 1; } }
   @keyframes qfade { 0% { opacity: 0; } 100% { opacity: 1; } }
