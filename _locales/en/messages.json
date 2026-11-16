@@ -1,6 +1,6 @@
 {
-  "appName": { "message": "Quranify - Quran Player, Recitation & Radio" },
-  "appDesc": { "message": "Listen to Quran from 40+ reciters, live Quran radio, verse translations, and uninterrupted background playback while browsing." },
+  "appName": { "message": "Quranify - Quran Player, Recitations & Live Radio" },
+  "appDesc": { "message": "Listen to the Quran from 70+ reciters, Makkah & Madinah Taraweeh and live Quran radio. Keeps playing while you browse." },
   "cmdVolumeUp": { "message": "Volume up" },
   "cmdVolumeDown": { "message": "Volume down" },
   "cmdToggleMute": { "message": "Mute / unmute" },

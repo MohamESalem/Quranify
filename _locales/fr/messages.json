@@ -1,6 +1,6 @@
 {
-  "appName": { "message": "Quranify - Lecteur du Coran, récitation et radio" },
-  "appDesc": { "message": "Écoutez le Coran avec plus de 40 récitateurs, la radio coranique en direct et les traductions des versets, même en naviguant." },
+  "appName": { "message": "Quranify - Lecteur du Coran, récitations et radio en direct" },
+  "appDesc": { "message": "Écoutez le Coran : plus de 70 récitateurs, les tarawih de La Mecque et Médine et la radio coranique en direct, même en naviguant." },
   "cmdVolumeUp": { "message": "Augmenter le volume" },
   "cmdVolumeDown": { "message": "Baisser le volume" },
   "cmdToggleMute": { "message": "Couper / rétablir le son" },

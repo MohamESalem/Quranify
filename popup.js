@@ -2294,10 +2294,19 @@ function rateCardEligible() {
   const counted = Object.keys(state.listenDays).filter((k) => state.listenDays[k] >= STREAK_GOAL_SEC).length;
   return counted >= RATE_MIN_DAYS && totalListenSec() >= RATE_MIN_SEC;
 }
-// Straight to the extension's reviews tab on the Chrome Web Store.
+// The listing of whichever store this copy was installed from: the installed
+// manifest's update_url names it (Microsoft Edge Add-ons serves updates from
+// edge.microsoft.com). Defaults to the Chrome Web Store's reviews tab.
+function storeReviewUrl() {
+  const rt = (typeof chrome !== 'undefined' && chrome.runtime) || {};
+  const id = rt.id || '';
+  let updateUrl = '';
+  try { updateUrl = (rt.getManifest && rt.getManifest().update_url) || ''; } catch (_) {}
+  if (/(^|\.)edge\.microsoft\.com\//.test(updateUrl.replace(/^https?:\/\//, ''))) return 'https://microsoftedge.microsoft.com/addons/detail/' + id;
+  return 'https://chromewebstore.google.com/detail/' + id + '/reviews';
+}
 function openStoreReview() {
-  const id = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) || '';
-  const url = 'https://chromewebstore.google.com/detail/' + id + '/reviews';
+  const url = storeReviewUrl();
   try { if (chrome.tabs && chrome.tabs.create) { chrome.tabs.create({ url }); return; } } catch (_) {}
   try { window.open(url, '_blank'); } catch (_) {}
 }

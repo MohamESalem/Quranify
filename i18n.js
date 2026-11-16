@@ -83,7 +83,7 @@ const I18N = {
     // Up-next chip + undo toasts
     upNext: (n) => 'Next: ' + n, undo: 'Undo',
     // Rate-us card (home)
-    rateTitle: 'Enjoying Quranify?', rateSub: 'A rating on the Web Store helps others find it', rateBtn: 'Rate', rateHide: 'Hide',
+    rateTitle: 'Enjoying Quranify?', rateSub: 'A rating on the store helps others find it', rateBtn: 'Rate', rateHide: 'Hide',
     // Accessible names (screen readers) + surahs a reciter has no audio for
     aPlay: 'Play', aPause: 'Pause', aPrevSurah: 'Previous surah', aNextSurah: 'Next surah', aBack15: 'Back 15 seconds', aFwd15: 'Forward 15 seconds', aSeek: 'Playback position', aPosOf: (a, b) => a + ' of ' + b,
     notAvailable: 'This surah isn’t available from this reciter', unavailableShort: 'Not available',
@@ -201,7 +201,7 @@ const I18N = {
     // شريحة «التالي» وتنبيه التراجع
     upNext: (n) => 'التالي: ' + n, undo: 'تراجع',
     // بطاقة التقييم (الرئيسية)
-    rateTitle: 'هل يعجبك التطبيق؟', rateSub: 'تقييمك على متجر كروم يساعد الآخرين في الوصول إليه', rateBtn: 'قيّم', rateHide: 'إخفاء',
+    rateTitle: 'هل يعجبك التطبيق؟', rateSub: 'تقييمك في المتجر يساعد الآخرين في الوصول إليه', rateBtn: 'قيّم', rateHide: 'إخفاء',
     // أسماء الأزرار لقارئات الشاشة + السور غير المتوفرة بصوت القارئ
     aPlay: 'تشغيل', aPause: 'إيقاف مؤقت', aPrevSurah: 'السورة السابقة', aNextSurah: 'السورة التالية', aBack15: 'رجوع ١٥ ثانية', aFwd15: 'تقديم ١٥ ثانية', aSeek: 'موضع التشغيل', aPosOf: (a, b) => a + ' من ' + b,
     notAvailable: 'هذه السورة غير متوفرة بصوت هذا القارئ', unavailableShort: 'غير متوفرة',
@@ -319,7 +319,7 @@ const I18N = {
     // «اگلا» چپ اور واپس کریں ٹوسٹ
     upNext: (n) => 'اگلا: ' + n, undo: 'واپس کریں',
     // درجہ بندی کارڈ (ہوم)
-    rateTitle: 'کیا آپ کو یہ ایکسٹینشن پسند ہے؟', rateSub: 'ویب اسٹور پر آپ کی درجہ بندی دوسروں کو اسے ڈھونڈنے میں مدد دیتی ہے', rateBtn: 'درجہ بندی کریں', rateHide: 'چھپائیں',
+    rateTitle: 'کیا آپ کو یہ ایکسٹینشن پسند ہے؟', rateSub: 'اسٹور پر آپ کی درجہ بندی دوسروں کو اسے ڈھونڈنے میں مدد دیتی ہے', rateBtn: 'درجہ بندی کریں', rateHide: 'چھپائیں',
     // اسکرین ریڈر کے لیے بٹنوں کے نام + وہ سورتیں جو اس قاری کی آواز میں نہیں
     aPlay: 'چلائیں', aPause: 'روکیں', aPrevSurah: 'پچھلی سورت', aNextSurah: 'اگلی سورت', aBack15: '15 سیکنڈ پیچھے', aFwd15: '15 سیکنڈ آگے', aSeek: 'پلے بیک کی جگہ', aPosOf: (a, b) => b + ' میں سے ' + a,
     notAvailable: 'یہ سورت اس قاری کی آواز میں دستیاب نہیں', unavailableShort: 'دستیاب نہیں',
@@ -437,7 +437,7 @@ const I18N = {
     // Puce « À suivre » et annulation
     upNext: (n) => 'À suivre : ' + n, undo: 'Annuler',
     // Carte de notation (accueil)
-    rateTitle: 'Quranify vous plaît ?', rateSub: 'Une note sur le Web Store aide les autres à le découvrir', rateBtn: 'Noter', rateHide: 'Masquer',
+    rateTitle: 'Quranify vous plaît ?', rateSub: 'Une note sur la boutique aide les autres à le découvrir', rateBtn: 'Noter', rateHide: 'Masquer',
     // Noms accessibles (lecteurs d’écran) + sourates indisponibles chez un récitateur
     aPlay: 'Lecture', aPause: 'Pause', aPrevSurah: 'Sourate précédente', aNextSurah: 'Sourate suivante', aBack15: 'Reculer de 15 secondes', aFwd15: 'Avancer de 15 secondes', aSeek: 'Position de lecture', aPosOf: (a, b) => a + ' sur ' + b,
     notAvailable: 'Cette sourate n’est pas disponible chez ce récitateur', unavailableShort: 'Indisponible',

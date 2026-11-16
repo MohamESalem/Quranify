@@ -1,139 +1,118 @@
-# Chrome Web Store — Localized Listings
+# Chrome Web Store: localized listings
 
-Paste these into the CWS Developer Dashboard under **Store listing** after selecting each
-language from the language dropdown. The **Summary** field is read from the packaged
-manifest's localized `description` (`_locales/<lang>/messages.json` → `appDesc`), so only
-the **Detailed description** below needs to be pasted per language.
+Paste each **Detailed description** below into the Developer Dashboard (Store listing → pick the language → Description). The **title** and **summary** come from the packaged `_locales/<lang>/messages.json` (`appName` / `appDesc`), so they change with the upload itself.
 
-Screenshots can be shared across languages, but localized screenshots (Arabic UI for the
-Arabic listing, etc.) convert noticeably better — the app already supports all 4 languages,
-so retaking the same 5 shots per language is quick.
+**Paste these only after v2.5.0 (or later) is live.** "Resumes exactly where you paused" and the greyed-out unavailable surahs are new in that version.
+
+Notes:
+- About 73% of users browse in English, including most users in Egypt, so the English listing matters most. French is second (13%).
+- Reciter names match the app's own spelling in each language.
+- Screenshots can be shared across languages, but localized screenshots (the Arabic UI for the Arabic listing, and so on) convert better.
 
 ---
 
 ## English (default)
 
-**Detailed description:**
-
 ```
-Quranify turns your browser into a beautiful Quran player. Listen to full recitations
-from more than 40 renowned reciters — including Mishary Rashid Alafasy, Abdul Basit
-Abdul Samad, Maher Al Muaiqly, Mahmoud Khalil Al-Hussary, Abdul Rahman Al-Sudais and
-many more — with uninterrupted background playback while you browse, work, or study.
+Quranify turns your browser into a complete Quran audio player. Choose from more than 70 renowned reciters (120 recitations in all) and keep listening while you browse, work or study.
 
-FEATURES
+WHAT'S INSIDE
 
-• 40+ reciters — high-quality audio for all 114 surahs
-• Live Quran radio — continuous stream from Cairo Quran Radio
-• Verse-by-verse translations in multiple languages, synced to the audio
-• Playlists & Favorites — organize the recitations you return to
-• My Telawat — upload and play your own MP3 recitations
-• Listening streak — a gentle daily habit tracker
-• Sleep timer — stop after a set time or at the end of the current surah
-• Resume where you left off, autoplay, shuffle, and repeat
-• Global keyboard shortcuts and OS media controls
-• Dark & light themes with selectable accent colors
-• Interface in English, Arabic, Urdu, and French
+• 70+ reciters: the imams of Makkah and Madinah (Abdur-Rahman as-Sudais, Sa'ud ash-Shuraym, Maher al-Mu'aiqly, Yasser ad-Dussary, Bandar Baleela), the great Egyptian reciters (AbdulBaset AbdulSamad, Mahmoud Khalil Al-Husary, Mohamed Siddiq al-Minshawi, Mohammad al-Tablawi), Mishary Rashid Alafasy, Abu Bakr al-Shatri, Sa'ad al-Ghamadi, Ahmed ibn Ali al-Ajamy, Nasser al-Qatami and many more
+• 37 Taraweeh recordings from the Grand Mosque in Makkah (1424–1442 AH) and the Prophet's Mosque in Madinah (1419–1442 AH)
+• Recitations with English or Urdu translation, Al-Husary's teaching recitation, and other readings: Warsh, Qaloon, Ad-Doori, As-Soosi and Shu'ba
+• Live Quran radio: the Holy Quran Radio broadcast from Cairo
+• Background playback that keeps going after you close the popup, and resumes exactly where you paused
+• Verse card with English, Urdu or French translation; the current verse is highlighted for reciters with timing data
+• Playlists and Favorites across any reciters and surahs
+• My Telawat: add your own MP3 recitations and play them here
+• Sleep timer (after a set time or at the end of the surah), autoplay, shuffle and repeat
+• A Friday reminder for Surah Al-Kahf and a quiet daily listening streak
+• Keyboard shortcuts, your keyboard's media keys, and your system's media controls
+• Dark and light themes, five accent colours, and an interface in English, Arabic, Urdu and French
 
 PRIVACY
 
-Quranify collects no personal data. Everything — playlists, favorites, uploads,
-progress — stays on your device.
+No account, no ads, no tracking. Your playlists, favorites, uploads and listening history stay on your device.
 ```
 
 ---
 
-## العربية (Arabic — `ar`)
-
-**Detailed description:**
+## العربية (Arabic, `ar`)
 
 ```
-Quranify يحوّل متصفحك إلى مشغّل قرآن كريم أنيق. استمع إلى تلاوات كاملة بأصوات أكثر من
-٤٠ قارئًا من مشاهير القرّاء — منهم مشاري راشد العفاسي، وعبد الباسط عبد الصمد، وماهر
-المعيقلي، ومحمود خليل الحصري، وعبد الرحمن السديس وغيرهم — مع تشغيل متواصل في الخلفية
-أثناء التصفح أو العمل أو الدراسة.
+Quranify يحوّل متصفحك إلى مشغّل متكامل للقرآن الكريم. اختر من بين أكثر من ٧٠ قارئًا من مشاهير القرّاء (١٢٠ تلاوة في المجموع)، واستمر في الاستماع أثناء التصفح أو العمل أو الدراسة.
 
-المميزات
+ماذا ستجد
 
-• أكثر من ٤٠ قارئًا — صوت عالي الجودة لجميع سور القرآن الـ١١٤
-• إذاعة القرآن الكريم — بث مباشر متواصل من إذاعة القرآن الكريم من القاهرة
-• ترجمات الآيات بعدة لغات، متزامنة مع التلاوة آيةً آية
-• قوائم التشغيل والمفضلة — نظّم التلاوات التي تعود إليها
-• تلاواتي — ارفع ملفات MP3 الخاصة بك واستمع إليها داخل الإضافة
-• سلسلة الاستماع — متابعة لطيفة لعادة الاستماع اليومية
-• مؤقّت النوم — إيقاف التشغيل بعد مدة محددة أو عند نهاية السورة الحالية
-• استئناف من حيث توقفت، وتشغيل تلقائي، وخلط، وتكرار
-• اختصارات لوحة مفاتيح عامة وأزرار الوسائط في نظام التشغيل
-• وضع داكن وفاتح مع ألوان تمييز قابلة للاختيار
-• واجهة بالعربية والإنجليزية والأوردية والفرنسية
+• أكثر من ٧٠ قارئًا: أئمة الحرمين الشريفين (عبد الرحمن السديس، سعود الشريم، ماهر المعيقلي، ياسر الدوسري، بندر بليلة)، وكبار القرّاء المصريين (عبد الباسط عبد الصمد، محمود خليل الحصري، محمد صديق المنشاوي، محمد الطبلاوي)، ومشاري راشد العفاسي، وأبو بكر الشاطري، وسعد الغامدي، وأحمد بن علي العجمي، وناصر القطامي، وغيرهم كثير
+• ٣٧ تسجيلًا لصلاة التراويح من المسجد الحرام (١٤٢٤–١٤٤٢هـ) والمسجد النبوي (١٤١٩–١٤٤٢هـ)
+• تلاوات مصحوبة بالترجمة الإنجليزية أو الأردية، والمصحف المعلّم للشيخ الحصري، وروايات أخرى: ورش، وقالون، والدوري، والسوسي، وشعبة
+• إذاعة القرآن الكريم من القاهرة، بثّ مباشر متواصل
+• تشغيل في الخلفية يستمر بعد إغلاق النافذة، ويستأنف من حيث توقفت بالضبط
+• بطاقة الآية مع الترجمة الإنجليزية أو الأردية أو الفرنسية، مع تمييز الآية الحالية للقرّاء الذين تتوفر لهم بيانات التوقيت
+• قوائم تشغيل ومفضّلة تجمع ما تشاء من القرّاء والسور
+• تلاواتي: أضف ملفات MP3 الخاصة بك واستمع إليها هنا
+• مؤقت النوم (بعد مدة محددة أو عند نهاية السورة)، والتشغيل التلقائي، والترتيب العشوائي، والتكرار
+• تذكير بسورة الكهف يوم الجمعة، وسلسلة استماع يومية هادئة
+• اختصارات لوحة المفاتيح، ومفاتيح الوسائط، وأدوات التحكم بالوسائط في النظام
+• وضعان فاتح وداكن، وخمسة ألوان مميزة، وواجهة بالعربية والإنجليزية والأردية والفرنسية
 
 الخصوصية
 
-لا تجمع Quranify أي بيانات شخصية. كل شيء — قوائم التشغيل والمفضلة والملفات المرفوعة
-وسجل الاستماع — يبقى على جهازك.
+لا حساب، ولا إعلانات، ولا تتبّع. قوائمك ومفضّلتك وملفاتك وسجل استماعك تبقى على جهازك.
 ```
 
 ---
 
-## اردو (Urdu — `ur`)
-
-**Detailed description:**
+## اردو (Urdu, `ur`)
 
 ```
-Quranify آپ کے براؤزر کو ایک خوبصورت قرآن پلیئر میں بدل دیتی ہے۔ 40 سے زائد مشہور
-قاریوں — جن میں مشاری راشد العفاسی، عبد الباسط عبد الصمد، ماہر المعیقلی، محمود خلیل
-الحصری اور عبد الرحمٰن السدیس شامل ہیں — کی مکمل تلاوتیں سنیں، اور براؤزنگ، کام یا
-مطالعے کے دوران پس منظر میں بلاتعطل پلے بیک سے لطف اٹھائیں۔
+Quranify آپ کے براؤزر کو قرآنِ کریم کے مکمل آڈیو پلیئر میں بدل دیتا ہے۔ 70 سے زائد مشہور قاریوں (کل 120 تلاوتیں) میں سے انتخاب کریں اور براؤزنگ، کام یا مطالعے کے دوران سنتے رہیں۔
 
-خصوصیات
+اس میں کیا ہے
 
-• 40 سے زائد قاری — تمام 114 سورتوں کے لیے اعلیٰ معیار کی آڈیو
-• براہِ راست قرآن ریڈیو — قاہرہ قرآن ریڈیو کی مسلسل نشریات
-• آیت بہ آیت تراجم، متعدد زبانوں میں، تلاوت کے ساتھ ہم آہنگ
-• پلے لسٹس اور پسندیدہ — اپنی پسندیدہ تلاوتیں منظم رکھیں
-• میری تلاوتیں — اپنی MP3 تلاوتیں اپ لوڈ کر کے سنیں
-• سماعت کا تسلسل (اسٹریک) — روزانہ سننے کی عادت کا ہلکا پھلکا ریکارڈ
-• سلیپ ٹائمر — مقررہ وقت کے بعد یا موجودہ سورت کے اختتام پر رک جائیں
-• جہاں چھوڑا تھا وہیں سے دوبارہ، آٹو پلے، شفل اور ریپیٹ
-• عالمی کی بورڈ شارٹ کٹس اور سسٹم میڈیا کنٹرولز
-• ڈارک اور لائٹ تھیم، منتخب کرنے کے قابل رنگوں کے ساتھ
-• انٹرفیس اردو، عربی، انگریزی اور فرانسیسی میں
+• 70 سے زائد قاری: حرمین شریفین کے ائمہ (عبدالرحمٰن السدیس، سعود الشریم، ماہر المعیقلی، یاسر الدوسری، بندر بلیلہ)، مصر کے عظیم قاری (عبدالباسط عبدالصمد، محمود خلیل الحصری، محمد صدیق المنشاوی، محمد الطبلاوی)، مشاری راشد العفاسی، ابو بکر الشاطری، سعد الغامدی، احمد بن علی العجمی، ناصر القطامی اور بہت سے دیگر
+• مسجد الحرام (1424–1442ھ) اور مسجد نبوی (1419–1442ھ) کی نمازِ تراویح کی 37 ریکارڈنگز
+• انگریزی یا اردو ترجمے کے ساتھ تلاوتیں، شیخ الحصری کی تعلیمی تلاوت، اور دیگر روایات: ورش، قالون، دوری، سوسی اور شعبہ
+• براہِ راست قرآن ریڈیو: قاہرہ سے قرآنِ کریم ریڈیو کی نشریات
+• پس منظر میں پلے بیک جو پاپ اپ بند کرنے کے بعد بھی جاری رہتا ہے، اور وہیں سے دوبارہ شروع ہوتا ہے جہاں آپ نے روکا تھا
+• آیت کارڈ انگریزی، اردو یا فرانسیسی ترجمے کے ساتھ؛ جن قاریوں کا ٹائمنگ ڈیٹا موجود ہے ان کے لیے موجودہ آیت نمایاں ہوتی ہے
+• کسی بھی قاری اور سورت پر مشتمل پلے لسٹس اور پسندیدہ
+• میری تلاوتیں: اپنی MP3 تلاوتیں شامل کریں اور یہیں سنیں
+• سلیپ ٹائمر (مقررہ وقت کے بعد یا سورت کے اختتام پر)، آٹو پلے، شفل اور ریپیٹ
+• جمعہ کے دن سورۃ الکہف کی یاد دہانی اور روزانہ سننے کا خاموش سلسلہ
+• کی بورڈ شارٹ کٹس، کی بورڈ کی میڈیا کیز اور سسٹم کے میڈیا کنٹرولز
+• لائٹ اور ڈارک تھیم، پانچ نمایاں رنگ، اور اردو، عربی، انگریزی اور فرانسیسی میں انٹرفیس
 
-پرائیویسی
+رازداری
 
-Quranify کوئی ذاتی ڈیٹا جمع نہیں کرتی۔ سب کچھ — پلے لسٹس، پسندیدہ، اپ لوڈز اور
-پیش رفت — آپ کے اپنے آلے پر محفوظ رہتا ہے۔
+نہ اکاؤنٹ، نہ اشتہارات، نہ ٹریکنگ۔ آپ کی پلے لسٹس، پسندیدہ، فائلیں اور سننے کی تاریخ آپ کے آلے پر ہی رہتی ہیں۔
 ```
 
 ---
 
-## Français (French — `fr`)
-
-**Detailed description:**
+## Français (French, `fr`)
 
 ```
-Quranify transforme votre navigateur en un élégant lecteur du Coran. Écoutez des
-récitations complètes par plus de 40 récitateurs renommés — dont Mishary Rashid
-Alafasy, Abdul Basit Abdul Samad, Maher Al Muaiqly, Mahmoud Khalil Al-Hussary et
-Abdul Rahman Al-Sudais — avec une lecture ininterrompue en arrière-plan pendant que
-vous naviguez, travaillez ou étudiez.
+Quranify transforme votre navigateur en lecteur audio complet du Coran. Choisissez parmi plus de 70 récitateurs renommés (120 récitations au total) et continuez d’écouter pendant que vous naviguez, travaillez ou étudiez.
 
-FONCTIONNALITÉS
+AU PROGRAMME
 
-• Plus de 40 récitateurs — audio haute qualité pour les 114 sourates
-• Radio du Coran en direct — flux continu de la Radio du Coran du Caire
-• Traductions verset par verset en plusieurs langues, synchronisées avec l'audio
-• Playlists et favoris — organisez les récitations que vous réécoutez
-• Mes Telawat — importez et écoutez vos propres récitations MP3
-• Série d'écoute — un suivi discret de votre habitude quotidienne
-• Minuteur de sommeil — arrêt après une durée définie ou à la fin de la sourate
-• Reprise là où vous vous êtes arrêté, lecture auto, aléatoire et répétition
-• Raccourcis clavier globaux et contrôles multimédias du système
-• Thèmes sombre et clair avec couleurs d'accent au choix
-• Interface en français, arabe, anglais et ourdou
+• Plus de 70 récitateurs : les imams de La Mecque et de Médine (Abdur-Rahman as-Soudais, Saoud ach-Chouraym, Maher al-Mu'aiqly, Yasser ad-Doussary, Bandar Baleela), les grands récitateurs égyptiens (AbdelBasset AbdelSamad, Mahmoud Khalil al-Houssary, Mohamed Siddiq al-Minchawi, Mohammad al-Tablawi), Mishary Rashid Alafasy, Abou Bakr al-Chatri, Saad al-Ghamidi, Ahmed ibn Ali al-Ajami, Nasser al-Qatami et bien d’autres
+• 37 enregistrements des prières de tarawih de la Grande Mosquée de La Mecque (1424–1442 H) et de la Mosquée du Prophète à Médine (1419–1442 H)
+• Des récitations avec traduction anglaise ou ourdoue, la récitation pédagogique d’al-Houssary, et d’autres lectures : Warch, Qaloun, ad-Douri, as-Soussi et Chou'ba
+• La radio du Coran en direct : la radio du Saint Coran du Caire
+• Lecture en arrière-plan qui continue après la fermeture de la fenêtre et reprend exactement là où vous vous êtes arrêté
+• Carte du verset avec traduction anglaise, ourdoue ou française ; le verset en cours est surligné pour les récitateurs disposant du minutage
+• Listes de lecture et favoris, avec les récitateurs et sourates de votre choix
+• Mes récitations : ajoutez vos propres fichiers MP3 et écoutez-les ici
+• Minuterie de sommeil (après une durée choisie ou à la fin de la sourate), lecture automatique, aléatoire et répétition
+• Un rappel pour la sourate Al-Kahf le vendredi et une série d’écoute quotidienne discrète
+• Raccourcis clavier, touches multimédias du clavier et commandes multimédias du système
+• Thèmes clair et sombre, cinq couleurs d’accent, et une interface en français, anglais, arabe et ourdou
 
 CONFIDENTIALITÉ
 
-Quranify ne collecte aucune donnée personnelle. Tout — playlists, favoris, imports,
-progression — reste sur votre appareil.
+Pas de compte, pas de publicité, pas de suivi. Vos listes, favoris, fichiers et historique d’écoute restent sur votre appareil.
 ```

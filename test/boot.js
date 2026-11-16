@@ -192,6 +192,13 @@ process.on('unhandledRejection', (e) => { failures++; console.error('FAIL  unhan
   check('volume control is a slider', p.js('refs.volSlider.getAttribute("role")') === 'slider');
   check('toasts are a polite live region', p.js('refs.toast.getAttribute("aria-live")') === 'polite');
 
+  // The rate card sends people to the store the copy came from.
+  check('rate link: Chrome Web Store reviews by default', p.js('storeReviewUrl()') === 'https://chromewebstore.google.com/detail/testid/reviews');
+  p.js("chrome.runtime.getManifest = () => ({ update_url: 'https://edge.microsoft.com/extensionwebstorebase/v1/crx' });");
+  check('rate link: Edge Add-ons when installed from Edge', p.js('storeReviewUrl()') === 'https://microsoftedge.microsoft.com/addons/detail/testid');
+  p.js("chrome.runtime.getManifest = () => ({ update_url: 'https://clients2.google.com/service/update2/crx' });");
+  check('rate link: Chrome Web Store when installed from Chrome', /chromewebstore\.google\.com/.test(p.js('storeReviewUrl()')));
+
   // Boot against a RESTORED snapshot (long pause: worker came back from storage).
   p = bootPopup({ snapshot: { reciterId: 159, surahNum: '19', status: 'ready', playing: false, elapsed: 125, duration: 600, restored: true, reqId: 5, volume: 0.8, sleepMin: 0, isLive: false } });
   await wait();
