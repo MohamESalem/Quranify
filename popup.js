@@ -565,7 +565,7 @@ const chapterByNum = (num) => chapters.find((c) => c.num === String(num));
 /* ----------------------------------------------------------------------------
  * Persistence
  * -------------------------------------------------------------------------- */
-const PERSIST_KEYS = ['theme', 'accent', 'autoplay', 'showTranslation', 'verseLang', 'appLang', 'repeat', 'shuffle', 'playOrder', 'sleepMin', 'reciterId', 'surahNum', 'favorites', 'playlists', 'hasPlayed', 'lastRadio', 'recentReciters', 'recentSurahs', 'streakCelebrated', 'kahfDismissedOn'];
+const PERSIST_KEYS = ['theme', 'accent', 'autoplay', 'showTranslation', 'verseLang', 'appLang', 'repeat', 'shuffle', 'playOrder', 'sleepMin', 'reciterId', 'surahNum', 'favorites', 'playlists', 'hasPlayed', 'lastRadio', 'recentReciters', 'recentSurahs', 'streakCelebrated', 'kahfDismissedOn', 'rateDone', 'rateSnoozedUntil', 'rateDismissCount'];
 const STORE_KEY = 'quranExtState';
 const hasChromeStore = typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local;
 function loadPersisted() {
@@ -658,6 +658,9 @@ const state = {
   // The local day ('YYYY-MM-DD') on which the Friday Al-Kahf card was dismissed,
   // so a dismissal hides it for THAT Friday only and it returns the next week.
   kahfDismissedOn: '',
+  // Rate-us card lifecycle (see rateCardEligible): done forever once rated,
+  // first dismissal snoozes 30 days, second dismissal retires it for good.
+  rateDone: false, rateSnoozedUntil: 0, rateDismissCount: 0,
   toast: '',
   // Optional undo callback rendered as an inline "Undo" action on the toast
   // (reversible removals). Transient — never persisted.
@@ -2007,6 +2010,7 @@ function refreshListenLog(force) {
     state.listenDays = r.days;
     patchStreakStrip();
     maybeCelebrateStreak();
+    patchRateCard();   // the rate-us card waits for this log (engagement gate)
   });
 }
 // One understated toast per milestone, ever (persisted). Just the plain count.
@@ -2087,9 +2091,19 @@ function patchStreakStrip() {
 function starCellNode(off) {
   const c = T();
   const key = streakDayKey(off), sec = listenSec(key);
-  const op = sec <= 0 ? 0 : sec < STREAK_GOAL_SEC ? 0.3 : sec < 1200 ? 0.55 : sec < 3600 ? 0.8 : 1;
-  const cell = el('div', `width:16px;height:16px;flex:none;color:${op ? c.accent : c.track};opacity:${op || 0.5};`, { title: key + ' · ' + fmtDur(sec) });
-  cell.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" style="display:block;"><g fill="currentColor"><rect x="6.5" y="6.5" width="11" height="11"/><rect x="6.5" y="6.5" width="11" height="11" transform="rotate(45 12 12)"/></g></svg>';
+  const lvl = sec <= 0 ? 0 : sec < STREAK_GOAL_SEC ? 1 : sec < 1200 ? 2 : sec < 3600 ? 3 : 4;
+  // Level is encoded twice so it reads at a glance: discrete colour steps (dark
+  // theme brightens past the accent toward accentText2; light theme deepens from
+  // a pale wash to the full accent) AND star size — empty days shrink to a faint
+  // dot while heavy days fill the whole cell and glow.
+  const ramp = state.theme === 'dark'
+    ? [c.track, `color-mix(in srgb, ${c.accent} 60%, ${c.panel})`, c.accent, c.accentText, c.accentText2]
+    : [c.track, `color-mix(in srgb, ${c.accent} 35%, #fff)`, `color-mix(in srgb, ${c.accent} 60%, #fff)`, `color-mix(in srgb, ${c.accent} 85%, #fff)`, c.accent];
+  const scale = [0.28, 0.58, 0.72, 0.86, 1][lvl];
+  const cell = el('div', `width:18px;height:18px;flex:none;color:${ramp[lvl]};opacity:${lvl ? 1 : 0.5};${lvl === 4 ? `filter:drop-shadow(0 0 4px ${c.glow});` : ''}`, { title: key + ' · ' + fmtDur(sec) });
+  // viewBox cropped to the star's bounds (it spans ~15.6 of units 4-20) so at
+  // scale 1 the star truly fills the cell instead of floating in icon padding.
+  cell.innerHTML = `<svg viewBox="4 4 16 16" width="18" height="18" style="display:block;"><g fill="currentColor" transform="translate(12 12) scale(${scale}) translate(-12 -12)"><rect x="6.5" y="6.5" width="11" height="11"/><rect x="6.5" y="6.5" width="11" height="11" transform="rotate(45 12 12)"/></g></svg>`;
   return cell;
 }
 function openStreakSheet() {
@@ -2133,6 +2147,69 @@ function openStreakSheet() {
   sheet.appendChild(el('div', `font-size:10.5px;color:${c.faint};text-align:center;margin-top:12px;`, { text: t.streakGoalNote }));
 
   overlay.appendChild(sheet); overlay.id = 'modalSheet'; app.appendChild(overlay);
+}
+
+/* ----------------------------------------------------------------------------
+ * Rate-us card — a quiet, inline nudge on home, engineered to never annoy:
+ *   - only shown to genuinely engaged users (5+ counted listening days AND 2+
+ *     hours total, from the streak log) — new users are never asked;
+ *   - a passive card, never a modal, never interrupts playback;
+ *   - first dismissal snoozes it 30 days; the second retires it forever;
+ *     rating retires it forever — max two impressions per lifetime;
+ *   - one nudge at a time: skipped on Fridays while the Al-Kahf card shows.
+ * The card fills a placeholder slot AFTER the listen log arrives (home builds
+ * before the async fetch), via patchRateCard from refreshListenLog's callback.
+ * -------------------------------------------------------------------------- */
+const RATE_MIN_DAYS = 5, RATE_MIN_SEC = 7200, RATE_SNOOZE_MS = 30 * 86400000;
+function rateCardEligible() {
+  if (state.rateDone || (state.rateDismissCount || 0) >= 2) return false;
+  if (state.rateSnoozedUntil && Date.now() < state.rateSnoozedUntil) return false;
+  if (!state.listenDays) return false;                      // log not loaded yet
+  const counted = Object.keys(state.listenDays).filter((k) => state.listenDays[k] >= STREAK_GOAL_SEC).length;
+  return counted >= RATE_MIN_DAYS && totalListenSec() >= RATE_MIN_SEC;
+}
+// Straight to the extension's reviews tab on the Chrome Web Store.
+function openStoreReview() {
+  const id = (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id) || '';
+  const url = 'https://chromewebstore.google.com/detail/' + id + '/reviews';
+  try { if (chrome.tabs && chrome.tabs.create) { chrome.tabs.create({ url }); return; } } catch (_) {}
+  try { window.open(url, '_blank'); } catch (_) {}
+}
+function rateCardNode() {
+  const c = T(), t = L();
+  const card = el('div', `display:flex;align-items:center;gap:12px;margin:22px 0 0;padding:12px 13px;border-radius:15px;background:${c.panel2};border:1px solid ${c.line2};box-shadow:${cardShadow(0.4)};`);
+  card.classList.add('qcardrise');
+  // The app's octagram as the card mark — same visual family as the medallions.
+  const star = el('div', `width:38px;height:38px;border-radius:11px;background:${c.accentSoft};display:flex;align-items:center;justify-content:center;color:${c.accentText};flex:none;`);
+  star.innerHTML = `<svg viewBox="0 0 24 24" width="19" height="19"><g fill="none" stroke="currentColor" stroke-width="1.8"><rect x="6.5" y="6.5" width="11" height="11"/><rect x="6.5" y="6.5" width="11" height="11" transform="rotate(45 12 12)"/></g></svg>`;
+  card.appendChild(star);
+  const mid = el('div', 'flex:1;min-width:0;');
+  mid.appendChild(el('div', `font-size:13.5px;font-weight:600;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: t.rateTitle }));
+  mid.appendChild(el('div', `font-size:11.5px;color:${c.sub};margin-top:2px;line-height:1.4;`, { text: t.rateSub }));
+  card.appendChild(mid);
+  const rate = el('div', `flex:none;padding:8px 15px;border-radius:20px;background:${c.accent};color:#fff;font-size:12.5px;font-weight:600;cursor:pointer;`, { text: t.rateBtn, onClick: () => {
+    state.rateDone = true; savePersisted();
+    openStoreReview();
+    card.remove();
+  }});
+  rate.classList.add('hoverable');
+  card.appendChild(rate);
+  const x = el('div', `width:28px;height:28px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer;color:${c.faint};`, { title: t.rateHide, onClick: () => {
+    state.rateDismissCount = (state.rateDismissCount || 0) + 1;
+    state.rateSnoozedUntil = Date.now() + RATE_SNOOZE_MS;
+    savePersisted();
+    card.remove();
+  }});
+  x.classList.add('hoverable');
+  x.appendChild(svg(ICON.close));
+  card.appendChild(x);
+  return card;
+}
+// Fill/clear the home slot from the current eligibility. Safe to call anytime.
+function patchRateCard() {
+  const slot = refs.rateSlot; if (!slot) return;
+  if (!rateCardEligible() || fridayKahfVisible()) { slot.innerHTML = ''; return; }
+  if (!slot.childElementCount) slot.appendChild(rateCardNode());
 }
 
 function homeScreen() {
@@ -2229,6 +2306,13 @@ function homeScreen() {
     scroll.appendChild(sectionHeading(t.radioSection, '22px 0 8px'));
     scroll.appendChild(radioCardNode());
   }
+
+  // Rate-us slot — empty until the listen log confirms an engaged user (see
+  // patchRateCard; filled from refreshListenLog's callback).
+  const rateSlot = el('div');
+  scroll.appendChild(rateSlot);
+  refs.rateSlot = rateSlot;
+  patchRateCard();   // fills immediately when the log is already in memory
 
   scroll.appendChild(sectionHeading(t.reciters, '22px 0 4px'));
   fillReciterSections(scroll, null, false);

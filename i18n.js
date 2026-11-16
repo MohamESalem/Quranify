@@ -82,6 +82,8 @@ const I18N = {
     kahfBadge: 'Friday', kahfSub: 'It is Sunnah to read it every Friday', kahfHide: 'Hide for today',
     // Up-next chip + undo toasts
     upNext: (n) => 'Next: ' + n, undo: 'Undo',
+    // Rate-us card (home)
+    rateTitle: 'Enjoying Quranify?', rateSub: 'A rating on the Web Store helps others find it', rateBtn: 'Rate', rateHide: 'Hide',
     // My Telawat (user-uploaded recitations)
     myTelawat: 'My Telawat',
     telawaIntro: 'Have a recitation we don’t carry? Add your own MP3 file and listen to it right here, with no tabs and no streaming from YouTube.',
@@ -195,6 +197,8 @@ const I18N = {
     kahfBadge: 'الجمعة', kahfSub: 'قراءتها من سنن يوم الجمعة', kahfHide: 'إخفاء لهذا اليوم',
     // شريحة «التالي» وتنبيه التراجع
     upNext: (n) => 'التالي: ' + n, undo: 'تراجع',
+    // بطاقة التقييم (الرئيسية)
+    rateTitle: 'هل يعجبك التطبيق؟', rateSub: 'تقييمك على متجر كروم يساعد الآخرين في الوصول إليه', rateBtn: 'قيّم', rateHide: 'إخفاء',
     // تلاواتي (تلاوات المستخدم المرفوعة)
     myTelawat: 'تلاواتي',
     telawaIntro: 'هل لديك تلاوة غير متوفرة لدينا؟ أضف ملف MP3 الخاص بك واستمع إليه هنا مباشرة، بدون علامات تبويب وبدون بث من يوتيوب.',
@@ -308,6 +312,8 @@ const I18N = {
     kahfBadge: 'جمعہ', kahfSub: 'جمعہ کے دن اس کی تلاوت سنت ہے', kahfHide: 'آج کے لیے چھپائیں',
     // «اگلا» چپ اور واپس کریں ٹوسٹ
     upNext: (n) => 'اگلا: ' + n, undo: 'واپس کریں',
+    // درجہ بندی کارڈ (ہوم)
+    rateTitle: 'کیا آپ کو یہ ایکسٹینشن پسند ہے؟', rateSub: 'ویب اسٹور پر آپ کی درجہ بندی دوسروں کو اسے ڈھونڈنے میں مدد دیتی ہے', rateBtn: 'درجہ بندی کریں', rateHide: 'چھپائیں',
     // میری تلاوتیں (صارف کی اپ لوڈ کردہ تلاوتیں)
     myTelawat: 'میری تلاوتیں',
     telawaIntro: 'کوئی ایسی تلاوت چاہیے جو ہمارے پاس نہیں؟ اپنی MP3 فائل شامل کریں اور اسے یہیں سنیں، نہ ٹیبز اور نہ یوٹیوب سے اسٹریمنگ۔',
@@ -421,6 +427,8 @@ const I18N = {
     kahfBadge: 'Vendredi', kahfSub: 'Sa lecture est une sounna du vendredi', kahfHide: 'Masquer pour aujourd’hui',
     // Puce « À suivre » et annulation
     upNext: (n) => 'À suivre : ' + n, undo: 'Annuler',
+    // Carte de notation (accueil)
+    rateTitle: 'Quranify vous plaît ?', rateSub: 'Une note sur le Web Store aide les autres à le découvrir', rateBtn: 'Noter', rateHide: 'Masquer',
     // Mes récitations (récitations importées par l’utilisateur)
     myTelawat: 'Mes récitations',
     telawaIntro: 'Une récitation que nous n’avons pas ? Ajoutez votre propre fichier MP3 et écoutez-le ici, sans onglets et sans streaming YouTube.',
