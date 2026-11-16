@@ -6,6 +6,7 @@
 <!-- Fonts are bundled locally (fonts/) — MV3 forbids loading remote resources, and
      it avoids leaking the user's IP to Google on every popup open. -->
 <link href="fonts/fonts.css" rel="stylesheet">
+<script src="theme-boot.js"></script>
 <style>
   * { box-sizing: border-box; }
   html, body { margin: 0; padding: 0; }
@@ -17,7 +18,9 @@
     width: 384px;
     height: 600px; /* Chrome's popup maximum is 800x600 — use the full height */
     overflow: hidden;
-    background: #11171a; /* dark default; popup.js sets the active theme on boot */
+    /* theme-boot.js sets --bootBg to the last-used theme colour before first paint;
+     * dark is only the first-run default. popup.js then applies the live theme. */
+    background: var(--bootBg, #11171a);
   }
   .qscroll::-webkit-scrollbar { width: 6px; }
   /* Thumb colour follows the active theme (set on #app by popup.js) — the old
@@ -79,8 +82,9 @@
   .qthemefade > * { animation: qfade .32s ease both; }
 
   /* Staggered list entrances: children of a .qstagger container rise in one after
-   * another (capped at the first 12 — anything deeper is below the fold anyway). */
-  .qstagger > * { animation: qrise .3s cubic-bezier(.22,1,.36,1) both; }
+   * another. Only the first 12 animate at all — anything deeper is below the fold,
+   * and animating every row (130+ on home) cost a burst of work on each build. */
+  .qstagger > :nth-child(-n+12) { animation: qrise .3s cubic-bezier(.22,1,.36,1) both; }
   .qstagger > *:nth-child(2)  { animation-delay: 22ms; }
   .qstagger > *:nth-child(3)  { animation-delay: 44ms; }
   .qstagger > *:nth-child(4)  { animation-delay: 66ms; }
@@ -125,7 +129,7 @@
     height: 600px;
     display: flex;
     flex-direction: column;
-    background: #11171a;
+    background: var(--bootBg, #11171a);
     overflow: hidden;
   }
 
@@ -147,6 +151,7 @@
   <script src="vendor/kofi-widget2.js"></script>
   <script src="i18n.js"></script>
   <script src="telawat-db.js"></script>
+  <script src="catalog.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

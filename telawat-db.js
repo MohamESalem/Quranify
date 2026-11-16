@@ -83,17 +83,11 @@
       addedAt: Date.now()
     };
     return tx('readwrite').then(function (c) {
-      var putReq = c.store.put(meta);
-      // Surface quota errors specifically — they fire on the request, then abort
-      // the transaction, so translate before the generic abort rejection wins.
-      putReq.onerror = function (e) {
-        var err = putReq.error;
-        if (err && (err.name === 'QuotaExceededError' || err.name === 'QuotaExceeded')) {
-          var qe = new Error('storage full'); qe.code = 'QUOTA';
-          // Prevent the default (which would also abort) noise; we reject via done.
-          if (e && e.preventDefault) e.preventDefault();
-        }
-      };
+      // A failed put (e.g. disk full) aborts the transaction, and c.done rejects
+      // with that error — translated to code 'QUOTA' below. Nothing may call
+      // preventDefault() on the request's error: that cancels the abort, lets the
+      // transaction commit WITHOUT the record, and reports a failed save as success.
+      c.store.put(meta);
       return c.done.then(function () { return metaWithoutBlob(meta); })
         .catch(function (err) {
           if (err && (err.name === 'QuotaExceededError' || err.name === 'QuotaExceeded')) {
@@ -108,8 +102,10 @@
     return { id: m.id, name: m.name, mime: m.mime, sizeBytes: m.sizeBytes, addedAt: m.addedAt };
   }
 
-  /* List all uploads (metadata only, no blobs), newest first. */
-  function listUploads() {
+  /* List all uploads (metadata only, no blobs), newest first. REJECTS if the
+   * database can't be read — use this where "no uploads" and "couldn't read the
+   * uploads" must be told apart (pruning favorites/playlists of deleted uploads). */
+  function listUploadsStrict() {
     return tx('readonly').then(function (c) {
       return reqAsPromise(c.store.getAll()).then(function (rows) {
         return c.done.then(function () {
@@ -118,7 +114,12 @@
             .sort(function (a, b) { return b.addedAt - a.addedAt; });
         });
       });
-    }).catch(function () { return []; }); // a broken DB shouldn't crash the UI
+    });
+  }
+
+  /* Same, but a broken DB yields [] — for display, where it shouldn't crash the UI. */
+  function listUploads() {
+    return listUploadsStrict().catch(function () { return []; });
   }
 
   /* Full record (INCLUDING blob) for one id, or null if missing. */
@@ -173,6 +174,7 @@
   root.TelawatDB = {
     addUpload: addUpload,
     listUploads: listUploads,
+    listUploadsStrict: listUploadsStrict,
     getUpload: getUpload,
     getUploadMeta: getUploadMeta,
     updateMeta: updateMeta,

@@ -64,6 +64,13 @@ function accentGradient(dir) {
   return `linear-gradient(${dir || (L().rtl ? '225deg' : '135deg')}, ${g[0]} 0%, ${g[1]} 100%)`;
 }
 function L() { return I18N[state.appLang] || I18N.English; }
+// sRGB blend of hex colours: `weight` of a over b — the same result as CSS
+// color-mix(in srgb, a <weight×100>%, b), without needing Chrome 111.
+function mixHex(a, b, weight) {
+  const rgb = (h) => { h = String(h).replace('#', ''); if (h.length === 3) h = h.split('').map((x) => x + x).join(''); const n = parseInt(h.slice(0, 6), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; };
+  const A = rgb(a), B = rgb(b);
+  return '#' + A.map((v, i) => Math.round(v * weight + B[i] * (1 - weight)).toString(16).padStart(2, '0')).join('');
+}
 // Soft elevation for cards/banners — a quiet shadow that reads as "this sits
 // above the page" without looking heavy. `lift` (default 1) scales the depth.
 // Two-layer: a soft ambient falloff + a tight contact line, so cards read as
@@ -391,14 +398,14 @@ function catHeading(txt, mt) {
 // by the browse screen to also record the pick in recent history.
 // onTap (optional): passed to reciterRowNode to override the tap (reciter picker
 // plays directly instead of opening the surah picker).
-function fillReciterSections(list, filterFn, big, onRow, onTap, addEntryFor) {
+function fillReciterSections(list, filterFn, big, onRow, onTap, addEntryFor, unavailFor) {
   CATS.forEach((cat) => {
     const rows = RECITERS
       .map((r, i) => ({ r, i }))
       .filter(({ r }) => r.cat === cat.key && (!filterFn || filterFn(r)));
     if (!rows.length) return;
     list.appendChild(catHeading(L()[cat.t], '14px 0 6px'));
-    rows.forEach(({ r, i }) => { const node = reciterRowNode(r, i, big, onTap, addEntryFor ? addEntryFor(r) : null); if (onRow) onRow(node, r); list.appendChild(node); });
+    rows.forEach(({ r, i }) => { const node = reciterRowNode(r, i, big, onTap, addEntryFor ? addEntryFor(r) : null, unavailFor ? unavailFor(r) : false); if (onRow) onRow(node, r); list.appendChild(node); });
   });
 }
 // Localized display name for a reciter in the current app language.
@@ -430,11 +437,13 @@ function pushRecent(kind, value) {
 
 // Verse-translation language -> quran.com translation resource id (Arabic = none).
 const VERSE_LANGS = [
-  { name: 'Arabic', rtl: true, tid: null },
-  { name: 'English', rtl: false, tid: 20 },
-  { name: 'Urdu', rtl: true, tid: 234 },
-  { name: 'French', rtl: false, tid: 31 }
+  { name: 'Arabic', rtl: true, tid: null, code: 'ar' },
+  { name: 'English', rtl: false, tid: 20, code: 'en' },
+  { name: 'Urdu', rtl: true, tid: 234, code: 'ur' },
+  { name: 'French', rtl: false, tid: 31, code: 'fr' }
 ];
+// BCP-47 code per app language, for <html lang> (screen-reader voice selection).
+const APP_LANG_CODES = { English: 'en', Arabic: 'ar', Urdu: 'ur', French: 'fr' };
 const verseLangByName = (n) => VERSE_LANGS.find((l) => l.name === n) || VERSE_LANGS[0];
 
 const sleepDefs = [['Off', 0, 'Off'], ['10 minutes', 10, 'm10'], ['20 minutes', 20, 'm20'], ['30 minutes', 30, 'm30'], ['45 minutes', 45, 'm45'], ['End of surah', -1, 'endSurah']];
@@ -589,6 +598,9 @@ const state = {
   // Transient (reset when entering browse); lets users narrow to Haramain/Egypt/etc.
   browseCat: 'all',
   playing: false, elapsed: 0, duration: 0, status: 'idle',
+  // Why the last load failed ('missing' = the server has no such file, else a
+  // network problem) — mirrored from snapshots so the error copy is accurate.
+  errorKind: null,
   // True only while the user is actively dragging the player's seek bar, so live
   // snapshots don't fight the drag (see patchProgress). Transient, never persisted.
   scrubbing: false,
@@ -694,6 +706,23 @@ if (hasRuntime && chrome.runtime.onMessage) {
 
 function applySnapshot(s) {
   if (!s) return;
+  // Volume is owned by the background — mirror it so a change made by the global
+  // keyboard shortcuts while the popup is open moves the slider/icon live. Skipped
+  // mid-drag: a throttled echo of an older value must not yank the knob back.
+  // (Source-independent, so mirrored before the stale-source guard below.)
+  if (typeof s.volume === 'number' && !state.volDragging && s.volume !== state.volume) {
+    state.volume = s.volume;
+    patchVolume();
+  }
+  if (typeof s.prevVolume === 'number' && s.prevVolume > 0) state.prevVolume = s.prevVolume;
+  // The sleep timer is owned by the background, which clears it when it fires
+  // (minutes) or stops at the end of the surah — mirror it so the pill never shows
+  // a timer that no longer exists, and a later save can't resurrect it.
+  if (typeof s.sleepMin === 'number' && s.sleepMin !== state.sleepMin) {
+    state.sleepMin = s.sleepMin;
+    savePersisted();
+    patchSleepPill();
+  }
   // Drop snapshots from a source we've already switched away from. The background
   // echoes the active source's request id; anything older than our last source
   // change is stale (e.g. a radio timeupdate arriving after we picked a reciter).
@@ -701,14 +730,6 @@ function applySnapshot(s) {
   // Keep our local id in step so a background-initiated change (auto-advance) that
   // mints a higher id isn't mistaken for stale on the next snapshot.
   if (typeof s.reqId === 'number' && s.reqId > lastReqId) lastReqId = s.reqId;
-  // Volume is owned by the background — mirror it so a change made by the global
-  // keyboard shortcuts while the popup is open moves the slider/icon live. Skipped
-  // mid-drag: a throttled echo of an older value must not yank the knob back.
-  if (typeof s.volume === 'number' && !state.volDragging && s.volume !== state.volume) {
-    state.volume = s.volume;
-    patchVolume();
-  }
-  if (typeof s.prevVolume === 'number' && s.prevVolume > 0) state.prevVolume = s.prevVolume;
   // A cold-started worker that has never loaded a source reports 'idle' (e.g.
   // echoing a settings push at boot). It carries no playback truth — applying it
   // would overwrite the popup's persisted last-played reciter/surah with defaults.
@@ -723,6 +744,7 @@ function applySnapshot(s) {
   state.reciterId = s.reciterId;
   state.surahNum = String(s.surahNum);
   state.status = s.status;
+  state.errorKind = s.errorKind || null;
   // On a fresh track (surah/reciter change) the new duration is authoritative even
   // when it's 0 — otherwise a stale duration leaks in and the scrubber looks
   // seekable mid-load. Within the same track, keep the last known duration.
@@ -756,7 +778,8 @@ function applySnapshot(s) {
   // Verses only exist for built-in reciter+surah; uploads have no surah to fetch.
   if ((surahChanged || reciterChanged)) { if (!isLocalId(state.reciterId)) ensureVerses(); savePersisted(); }
   // A load error that happened while the popup was closed/elsewhere — surface it.
-  if (statusChanged && state.status === 'error') flash(L().offlineMsg);
+  // A missing file (catalogue gap, deleted upload) is not a connection problem.
+  if (statusChanged && state.status === 'error') flash(state.errorKind === 'missing' ? L().notAvailable : L().offlineMsg);
 
   // In-place patches only — never rebuild the screen from a snapshot.
   if (state.screen === 'player') {
@@ -785,7 +808,38 @@ function reciterInitials() { return reciterInitialsFor(reciterById(state.reciter
 function chapterName(ch) { return state.appLang === 'Arabic' ? (ch.arabic || ch.name) : ch.name; }
 function surahName() { const c = chapterByNum(state.surahNum); return c ? chapterName(c) : ''; }
 function stripHtml(s) { return String(s).replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').trim(); }
-async function fetchJSON(u) { const r = await fetch(u); if (!r.ok) throw new Error('http ' + r.status); return r.json(); }
+// 12 s cap: a hung request must end the chapters/verses loading states instead of
+// leaving them spinning forever.
+async function fetchJSON(u) {
+  const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+  const timer = ctl ? setTimeout(() => ctl.abort(), 12000) : null;
+  try {
+    const r = await fetch(u, ctl ? { signal: ctl.signal } : undefined);
+    if (!r.ok) throw new Error('http ' + r.status);
+    return await r.json();
+  } finally { if (timer) clearTimeout(timer); }
+}
+
+// Search normalization: fold the variants users actually type so matching is
+// forgiving in both scripts. Arabic: strip tashkeel/tatweel, unify alef variants
+// (أإآٱ→ا), ta marbuta (ة→ه), alef maqsura/hamza carriers (ى/ئ→ي, ؤ→و), and map
+// Arabic-Indic digits to Western. Latin: lowercase and drop hyphens/apostrophes
+// so "fatiha" finds "Al-Fatihah". Applied to BOTH the query and the candidates.
+function normSearch(s) {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/[ً-ْٰـ]/g, '')            // diacritics, dagger alef, tatweel
+    .replace(/[أإآٱ]/g, 'ا').replace(/[ىئ]/g, 'ي').replace(/ؤ/g, 'و').replace(/ة/g, 'ه')
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .replace(/[-'’ʻ`]/g, '');
+}
+// Shared normalized matchers for every search box (browse + both pickers).
+// `q` must already be normSearch()'d by the caller.
+function reciterMatches(r, q) { return !q || normSearch(reciterLabel(r)).includes(q) || normSearch(r.en).includes(q); }
+function surahMatches(s, q) { return !q || normSearch(s.name).includes(q) || (s.arabic && normSearch(s.arabic).includes(q)) || s.num === q; }
+
+// Catalogue gaps (catalog.js): Quran.com has no audio for some reciter/surah pairs.
+function surahAvailable(reciterId, surahNum) { return typeof QuranCatalog === 'undefined' || QuranCatalog.surahAvailable(reciterId, surahNum); }
 
 function flash(msg) { showToast(msg, null); }
 // Toast with an inline Undo action — used for reversible removals (a playlist
@@ -807,20 +861,41 @@ function el(tag, style, props) {
   if (props) Object.keys(props).forEach((k) => {
     if (k === 'text') n.textContent = props[k];
     else if (k === 'html') n.innerHTML = props[k];
+    else if (k === 'tabbable') { /* consumed by onClick */ }
     else if (k === 'onClick') {
       n.addEventListener('click', (e) => { e.stopPropagation(); props[k](e); });
       // Every clickable is keyboard-reachable: Tab focuses it (accent ring via
-      // the :focus-visible rule in popup.html), Enter/Space activates it.
-      n.setAttribute('tabindex', '0');
-      n.setAttribute('role', 'button');
-      n.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); props[k](e); } });
+      // the :focus-visible rule in popup.html), Enter/Space activates it. Pass
+      // `tabbable: false` for click targets that are NOT controls — a sheet's
+      // backdrop and the sheet's own stopPropagation guard.
+      if (props.tabbable !== false) {
+        n.setAttribute('tabindex', '0');
+        if (!props.role) n.setAttribute('role', 'button');
+        n.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); props[k](e); } });
+      }
     }
     else if (k === 'onInput') n.addEventListener('input', props[k]);
     else n.setAttribute(k, props[k]);
   });
+  // A control's tooltip doubles as its accessible name (icon-only buttons).
+  if (props && props.onClick && props.title && props.tabbable !== false && n.getAttribute('aria-label') == null) n.setAttribute('aria-label', props.title);
   return n;
 }
-function svg(html) { const w = el('span'); w.style.cssText = 'display:flex;'; w.innerHTML = html; return w.firstChild; }
+// Debounced wrapper (search boxes): rebuilding a long list on every keystroke cost
+// 20–70 ms per key; filtering once the typing pauses keeps input responsive.
+function debounce(fn, ms) {
+  let tm = null;
+  return function () { const args = arguments; clearTimeout(tm); tm = setTimeout(() => fn.apply(null, args), ms); };
+}
+// Run fn once the current frame has painted (rAF, then the next task).
+function afterPaint(fn) {
+  const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (f) => setTimeout(f, 16);
+  raf(() => setTimeout(fn, 0));
+}
+// Icons never take pointer events, so a press always lands on the stable button
+// around them. Several buttons swap their icon on playback updates (~4×/s), and a
+// click whose pressed icon was replaced before release used to be dropped.
+function svg(html) { const w = el('span'); w.style.cssText = 'display:flex;'; w.innerHTML = html; const s = w.firstChild; if (s && s.style) s.style.pointerEvents = 'none'; return s; }
 function frag(html) { const t = document.createElement('template'); t.innerHTML = html; return t.content; }
 
 /* ----------------------------------------------------------------------------
@@ -931,17 +1006,19 @@ const APP_LOGO = (size, radius) => `<svg width="${size}" height="${size}" viewBo
  * -------------------------------------------------------------------------- */
 let refs = {};
 
-function makeToggle(on, onClick) {
+// `label` names the switch for screen readers (role=switch + aria-checked).
+function makeToggle(on, onClick, label) {
   const c = T();
   // Knob slides via transform (so .qtoggle can animate it smoothly); track colour
   // eases too. Direction flips in RTL so "on" always slides toward the track end.
   const dir = L().rtl ? -1 : 1;
   const off = (v) => `translateX(${v ? 18 * dir : 0}px)`;
-  const wrap = el('div', `width:44px;height:26px;border-radius:20px;cursor:pointer;padding:3px;display:flex;background:${on ? c.accent : c.track};`, { onClick });
+  const wrap = el('div', `width:44px;height:26px;border-radius:20px;cursor:pointer;padding:3px;display:flex;background:${on ? c.accent : c.track};`, { onClick, role: 'switch', 'aria-checked': String(!!on) });
+  if (label) wrap.setAttribute('aria-label', label);
   wrap.classList.add('qtoggle');
   const knob = el('div', `width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,0.2);transform:${off(on)};`);
   wrap.appendChild(knob);
-  wrap._setOn = (v) => { wrap.style.background = v ? c.accent : c.track; knob.style.transform = off(v); };
+  wrap._setOn = (v) => { wrap.style.background = v ? c.accent : c.track; knob.style.transform = off(v); wrap.setAttribute('aria-checked', String(!!v)); };
   return wrap;
 }
 
@@ -1112,11 +1189,18 @@ function toggleLastPlayed() {
 }
 // Render the home card button: pause when playing, spinner while loading, else play.
 // Kept in sync from snapshots via patchHomeLastPlayed().
+// Spoken name of a play/pause control for its current glyph.
+function playLabel(key) { const t = L(); return key === 'load' ? t.loading : key === 'err' ? t.retry : key === 'pause' ? t.aPause : t.aPlay; }
 function renderHomeBtn() {
   const btn = refs.homeBtn; if (!btn) return;
+  const key = state.status === 'loading' ? 'load' : state.playing ? 'pause' : 'play';
+  // Called on every snapshot (~4×/s) — only touch the DOM when the glyph changes.
+  if (btn._ik === key) return;
+  btn._ik = key;
   btn.innerHTML = '';
-  if (state.status === 'loading') btn.appendChild(svg(ICON.spinner(18, '#fff')));
-  else btn.appendChild(svg(state.playing ? ICON.pauseWhite(16) : ICON.playWhite(16)));
+  if (key === 'load') btn.appendChild(svg(ICON.spinner(18, '#fff')));
+  else btn.appendChild(svg(key === 'pause' ? ICON.pauseWhite(16) : ICON.playWhite(16)));
+  btn.setAttribute('aria-label', playLabel(key));
 }
 
 /* ----------------------------------------------------------------------------
@@ -1186,12 +1270,15 @@ function miniGradient() {
 }
 function renderMiniBtn() {
   const btn = refs.miniBtn; if (!btn) return;
-  btn.innerHTML = '';
   const iconKey = state.status === 'loading' ? 'load' : state.playing ? 'pause' : 'play';
+  // Called on every snapshot (~4×/s) — only touch the DOM when the glyph changes.
+  if (btn._ik === iconKey) return;
   const icon = iconKey === 'load' ? svg(ICON.spinner(17, '#fff')) : svg(state.playing ? ICON.pauseWhite(15) : ICON.playWhite(15));
-  if (btn._ik && btn._ik !== iconKey) icon.classList.add('qpopicon');   // springy glyph morph
+  if (btn._ik) icon.classList.add('qpopicon');   // springy glyph morph
   btn._ik = iconKey;
+  btn.innerHTML = '';
   btn.appendChild(icon);
+  btn.setAttribute('aria-label', playLabel(iconKey));
 }
 // Live-patch the mini bar from a snapshot without a full rebuild. Bails to a rebuild
 // when the identity (live/local flip) changes shape, mirroring the player's approach.
@@ -1253,18 +1340,21 @@ function removeFavoriteEntry(f) {
 }
 // Normalise legacy favorites to the tagged shape, and drop any local favorite
 // whose upload no longer exists (deleted). Mutates state.favorites in place.
-async function migrateFavorites() {
+// `existingIds`: Set of the upload ids that exist, or null when the uploads DB
+// couldn't be read. With null nothing is pruned — a transient IndexedDB failure at
+// boot used to strip every My Telawat entry from favorites, permanently.
+async function migrateFavorites(existingIds) {
   let changed = false;
-  state.favorites = (state.favorites || []).map((f) => {
-    if (f && f.kind) return f;
+  const raw = state.favorites || [];
+  state.favorites = raw.filter((f) => f && typeof f === 'object').map((f) => {
+    if (f.kind) return f;
     changed = true; // legacy bare {reciterId, surahNum} -> builtin
     return { kind: 'builtin', reciterId: f.reciterId, surahNum: String(f.surahNum) };
   });
-  const localIds = state.favorites.filter((f) => f.kind === 'local').map((f) => f.uploadId);
-  if (localIds.length && typeof TelawatDB !== 'undefined') {
-    const existing = new Set((await TelawatDB.listUploads()).map((u) => u.id));
+  if (state.favorites.length !== raw.length) changed = true;   // dropped corrupt entries
+  if (existingIds) {
     const before = state.favorites.length;
-    state.favorites = state.favorites.filter((f) => f.kind !== 'local' || existing.has(f.uploadId));
+    state.favorites = state.favorites.filter((f) => f.kind !== 'local' || existingIds.has(f.uploadId));
     if (state.favorites.length !== before) changed = true;
   }
   if (changed) savePersisted();
@@ -1423,12 +1513,11 @@ function movePlaylistEntry(id, from, to) {
 
 // Normalise/prune playlists on load: ensure shape, coerce surahNum to string,
 // upgrade legacy bare entries, and drop local entries whose upload is gone.
-async function migratePlaylists() {
+// Same contract as migrateFavorites: existingIds null = keep every local entry.
+async function migratePlaylists(existingIds) {
+  const before = JSON.stringify(state.playlists);
   if (!Array.isArray(state.playlists)) state.playlists = [];
-  let existing = null;
-  if (typeof TelawatDB !== 'undefined') {
-    try { existing = new Set((await TelawatDB.listUploads()).map((u) => u.id)); } catch (_) { existing = null; }
-  }
+  const existing = existingIds || null;
   state.playlists = state.playlists
     .filter((p) => p && typeof p === 'object')
     .map((p) => {
@@ -1437,7 +1526,7 @@ async function migratePlaylists() {
         .filter((e) => e.kind !== 'local' || !existing || existing.has(e.uploadId));
       return { id: String(p.id || ('pl_' + Math.max(1, state.playlists.length))), name: String(p.name || L().playlistDefault(1)), items };
     });
-  savePlaylists();
+  if (JSON.stringify(state.playlists) !== before) savePlaylists();   // no write on every open
 }
 
 /* ----------------------------------------------------------------------------
@@ -1529,24 +1618,32 @@ async function addUploadFiles(files) {
   else flash(t.telawaNoneAdded);
 }
 async function deleteUploadById(id) {
-  // If we're deleting the upload that's currently the active source, stop it first —
-  // otherwise the background keeps it as the source and the next load (or a SW
-  // restart) hits a missing blob and strands the player in the error state.
+  // If we're deleting the upload that's currently the active source, the background
+  // unloads it completely (a mere pause left the deleted recording resumable, and a
+  // later load or SW restart hit the missing blob); it also drops the upload from
+  // any playlist it is walking.
+  sendCmd('dropUpload', { uploadId: id });
   if (isLocalId(state.reciterId) && state.reciterId === id) {
-    sendCmd('pause');
     state.playing = false; state.status = 'idle';
     state.elapsed = 0; state.duration = 0; state.curAyahKey = null;
+    // Point "last played" back at a real reciter so the home card and play
+    // buttons don't keep targeting a recording that no longer exists.
+    const recent = (state.recentReciters || []).find((r) => !isLocalId(r) && reciterExistsId(r));
+    state.reciterId = recent != null ? recent : 7;
+    state.prevReciterId = state.reciterId;
+    if (!chapterByNum(state.surahNum)) state.surahNum = '1';
+    state.hasPlayed = true;
   }
   if (typeof TelawatDB !== 'undefined') await TelawatDB.deleteUpload(id);
   // Drop any favorite that pointed at it, so no dangling hearts remain.
-  const before = state.favorites.length;
   state.favorites = state.favorites.filter((f) => !(f.kind === 'local' && f.uploadId === id));
   // Same for every user playlist — purge entries that pointed at the deleted upload.
   (state.playlists || []).forEach((p) => { p.items = p.items.filter((e) => !(e.kind === 'local' && e.uploadId === id)); });
-  if (state.favorites.length !== before) savePersisted(); else savePlaylists();
+  savePersisted();
   await refreshUploads();
   if (state.screen === 'telawat') buildScreen();
 }
+function reciterExistsId(id) { return RECITERS.some((r) => r.id === id); }
 async function renameUploadById(id, newName) {
   if (!newName || !newName.trim() || typeof TelawatDB === 'undefined') return;
   await TelawatDB.updateMeta(id, { name: newName.trim() }); // in place, blob preserved
@@ -1588,6 +1685,9 @@ function playPlaylist(id, startIndex) {
   // elsewhere (see play()). Only when something is loaded/playing and not errored.
   if (it.reciterId === state.reciterId && String(it.surahNum) === state.surahNum
       && !state.isLive && state.status !== 'error' && (state.playing || state.status === 'ready' || state.duration)) {
+    // Still enter playlist mode (without restarting this track), so the LIST — not
+    // the next surah — continues when it ends.
+    sendCmd('adoptPlaylist', { playlist: list, index: startAt, ...settingsPayload() });
     if (!state.playing) sendCmd('resume');   // paused -> pick up where we left off
     state.hasPlayed = true;
     go('player');                            // already playing -> just open the player
@@ -1640,6 +1740,7 @@ function patchVolume() {
   if (refs.volFill) refs.volFill.style.width = p;
   if (refs.volKnob) refs.volKnob.style.left = p;
   if (refs.volPct) refs.volPct.textContent = p;
+  if (refs.volSlider) { refs.volSlider.setAttribute('aria-valuenow', String(Math.round(state.volume * 100))); refs.volSlider.setAttribute('aria-valuetext', p); }
 }
 
 function togglePlay() {
@@ -1669,7 +1770,9 @@ function gotoSurah(dir) {
   state.elapsed = 0; state.duration = 0; state.curAyahKey = null; state.playing = true;
   state.isLive = false; state.lastRadio = false;
   state.status = 'loading';
-  sendSourceCmd(dir > 0 ? 'nextSurah' : 'prevSurah');
+  // Carry the track the user is LOOKING AT: a restarted background would otherwise
+  // step from its own defaults (and jump to a different reciter).
+  sendSourceCmd(dir > 0 ? 'nextSurah' : 'prevSurah', { reciterId: state.reciterId, surahNum: state.surahNum });
   if (state.screen !== 'player') go('player'); else { patchProgress(); renderPlayButton(); renderSeekEnabled(); patchAyahCard(); }
 }
 
@@ -1731,6 +1834,11 @@ function buildScreen() {
   app.style.setProperty('--scrollThumb', state.theme === 'dark' ? '#33433f' : '#c9d1c8');
   app.style.setProperty('--focusRing', c.accent);
   app.dir = t.rtl ? 'rtl' : 'ltr';
+  // Screen readers pick their voice from <html lang>.
+  if (document.documentElement) document.documentElement.lang = APP_LANG_CODES[state.appLang] || 'en';
+  // theme-boot.js paints this colour before popup.js even runs, so a light-theme
+  // user no longer sees the dark default flash on every open.
+  try { localStorage.setItem('quranifyBootBg', c.bg); } catch (_) {}
   app.innerHTML = '';
 
   // A screen-change transition class is applied only when navigation set a direction
@@ -1773,8 +1881,9 @@ function buildScreen() {
     else node.appendChild(bar);
   }
 
-  // toast layer (persistent across patches)
-  const toast = el('div');
+  // toast layer (persistent across patches) — a polite live region, so confirmations,
+  // errors and volume changes are announced by screen readers too.
+  const toast = el('div', '', { role: 'status', 'aria-live': 'polite' });
   toast.id = 'toast';
   app.appendChild(toast);
   refs.toast = toast;
@@ -1786,15 +1895,21 @@ function buildScreen() {
 // "Sheikh X reciting Al-Kahf" in two clear steps; a trailing chevron signals "opens a
 // list". When `onTap` is given (the reciter PICKER, where the surah is already chosen)
 // the tap plays directly and the trailing glyph becomes a play icon instead.
-function reciterRowNode(r, colorIdx, big, onTap, addEntry) {
+// `unavailable`: this reciter has no audio for the picker's surah (catalog.js) —
+// dimmed and inert like the surah picker's gap rows.
+function reciterRowNode(r, colorIdx, big, onTap, addEntry, unavailable) {
   const c = T(), size = big ? 42 : 38, fs = big ? 14 : 13;
+  if (unavailable) addEntry = null;
   // In multi-select mode an addable row toggles selection on tap instead of playing.
   const selecting = state.selectMode && addEntry;
   const selected = selecting && state.selKeys.indexOf(entryKey(addEntry)) >= 0;
-  const row = el('div', `display:flex;align-items:center;gap:12px;padding:10px 12px;margin-bottom:4px;border-radius:13px;cursor:pointer;background:${selected ? c.accentSoft : (r.id === state.reciterId ? c.accentSoft : 'transparent')};`, { onClick: selecting ? (() => toggleSelectEntry(addEntry)) : (onTap ? (() => onTap(r)) : (() => goPickSurah(r.id))) });
-  row.classList.add('hoverable', 'qrow');
+  const tap = unavailable ? (() => flash(L().notAvailable)) : selecting ? (() => toggleSelectEntry(addEntry)) : (onTap ? (() => onTap(r)) : (() => goPickSurah(r.id)));
+  const row = el('div', `display:flex;align-items:center;gap:12px;padding:10px 12px;margin-bottom:4px;border-radius:13px;cursor:${unavailable ? 'default' : 'pointer'};background:${selected ? c.accentSoft : (r.id === state.reciterId ? c.accentSoft : 'transparent')};${unavailable ? 'opacity:0.45;' : ''}`, { onClick: tap });
+  if (unavailable) row.setAttribute('aria-disabled', 'true');
+  else row.classList.add('hoverable', 'qrow');
   row.appendChild(avatarArtNode(colorIdx, size, fs, reciterInitialsFor(r)));
   row.appendChild(el('div', `flex:1;font-size:14.5px;font-weight:500;color:${c.text};`, { text: reciterLabel(r) }));
+  if (unavailable) { row.appendChild(el('div', `flex:none;font-size:11.5px;font-weight:600;color:${c.faint};`, { text: L().unavailableShort })); return row; }
   if (selecting) { row.appendChild(checkboxNode(selected)); return row; }
   // Addable rows (a concrete reciter+surah) get a small "+" before the play/chevron.
   if (addEntry) row.appendChild(addEntryButton(addEntry));
@@ -1825,20 +1940,26 @@ function checkboxNode(on) {
 // {pickedReciter, surahNum} directly. With no override (browse Surahs tab, all-surahs
 // list, recents) a tap opens the RECITER picker for this surah — the mirror of the
 // reciter→surah flow, so "I want <surah> by some reciter" is also two clear steps.
-function surahRowNode(ch, onPlay, addEntry) {
+// `unavailable`: the picker's reciter has no audio for this surah (catalog.js) —
+// the row is dimmed and inert (a tap explains why) instead of offering a choice
+// that can only end in an error; it can't be selected or added to a playlist.
+function surahRowNode(ch, onPlay, addEntry, unavailable) {
   const c = T();
+  if (unavailable) addEntry = null;
   const selecting = state.selectMode && addEntry;
   const selected = selecting && state.selKeys.indexOf(entryKey(addEntry)) >= 0;
-  const row = el('div', `display:flex;align-items:center;gap:12px;padding:10px 12px;margin-bottom:4px;border-radius:13px;cursor:pointer;background:${selected ? c.accentSoft : 'transparent'};`, { onClick: selecting ? (() => toggleSelectEntry(addEntry)) : (onPlay ? (() => onPlay(ch)) : (() => goPickReciter(ch.num))) });
-  row.classList.add('hoverable', 'qrow');
+  const onTap = unavailable ? (() => flash(L().notAvailable)) : selecting ? (() => toggleSelectEntry(addEntry)) : (onPlay ? (() => onPlay(ch)) : (() => goPickReciter(ch.num)));
+  const row = el('div', `display:flex;align-items:center;gap:12px;padding:10px 12px;margin-bottom:4px;border-radius:13px;cursor:${unavailable ? 'default' : 'pointer'};background:${selected ? c.accentSoft : 'transparent'};${unavailable ? 'opacity:0.45;' : ''}`, { onClick: onTap });
+  if (unavailable) row.setAttribute('aria-disabled', 'true');
+  else row.classList.add('hoverable', 'qrow');
   row.appendChild(surahMedallion(ch.num, 38));
   const mid = el('div', 'flex:1;min-width:0;');
   mid.appendChild(el('div', `font-size:14.5px;font-weight:600;color:${c.text};`, { text: chapterName(ch) }));
-  mid.appendChild(el('div', `font-size:12.5px;color:${c.faint};margin-top:1px;`, { text: L().ayahsLabel(ch.ayahs) }));
+  mid.appendChild(el('div', `font-size:12.5px;color:${c.faint};margin-top:1px;`, { text: unavailable ? L().unavailableShort : L().ayahsLabel(ch.ayahs) }));
   row.appendChild(mid);
   if (selecting) { row.appendChild(checkboxNode(selected)); return row; }
   // Right-side Arabic name is redundant when the title is already shown in Arabic.
-  if (state.appLang !== 'Arabic') row.appendChild(el('div', `font-family:'Amiri',serif;font-size:21px;color:${c.accentText};flex:none;`, { text: ch.arabic }));
+  if (state.appLang !== 'Arabic') row.appendChild(el('div', `font-family:'Amiri Quran','Amiri',serif;font-size:21px;color:${c.accentText};flex:none;`, { text: ch.arabic, lang: 'ar' }));
   if (addEntry) row.appendChild(addEntryButton(addEntry));
   return row;
 }
@@ -1881,7 +2002,7 @@ function radioCardNode(opts) {
   // The last-played card's button reflects live play/pause state (via renderHomeBtn);
   // the standalone discovery card's button is always a static "play" to start radio.
   if (o.lastPlayed) { refs.homeBtn = btn; renderHomeBtn(); }
-  else btn.appendChild(svg(ICON.playWhite(16)));
+  else { btn.appendChild(svg(ICON.playWhite(16))); btn.setAttribute('aria-label', t.aPlay); }
   card.appendChild(av); card.appendChild(mid); card.appendChild(btn);
   return card;
 }
@@ -1922,7 +2043,8 @@ function fridayKahfVisible() {
 // Play Al-Kahf with the reciter the user already listens to (falling back to
 // the default when the current source is a local upload, which has no catalog).
 function playKahf() {
-  const rid = isLocalId(state.reciterId) ? 7 : state.reciterId;   // 7 = the app's default reciter
+  // 7 = the app's default reciter — also used when the current one has no Al-Kahf.
+  const rid = isLocalId(state.reciterId) || !surahAvailable(state.reciterId, 18) ? 7 : state.reciterId;
   play({ reciterId: rid, surahNum: '18' });
 }
 function fridayKahfNode() {
@@ -1939,7 +2061,7 @@ function fridayKahfNode() {
   mid.appendChild(titleRow);
   mid.appendChild(el('div', `font-size:11.5px;color:${c.sub};margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: t.kahfSub }));
   card.appendChild(mid);
-  const btn = el('div', `width:40px;height:40px;border-radius:50%;background:${c.accent};display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer;box-shadow:0 4px 12px -3px ${c.glow};`, { onClick: playKahf });
+  const btn = el('div', `width:40px;height:40px;border-radius:50%;background:${c.accent};display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer;box-shadow:0 4px 12px -3px ${c.glow};`, { onClick: playKahf, 'aria-label': t.aPlay });
   btn.classList.add('hoverable', 'qplay');
   btn.appendChild(svg(ICON.playWhite(15)));
   card.appendChild(btn);
@@ -1993,8 +2115,10 @@ function totalListenSec() { const m = state.listenDays || {}; return Object.keys
 // "3h 12m" style duration with localized unit letters.
 function fmtDur(sec) {
   const t = L();
-  sec = Math.max(0, Math.round(sec));
-  const h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60);
+  // Round to whole minutes FIRST, then split — rounding the remainder alone
+  // produced "1h 60m" for 7170 s.
+  const totalMin = Math.round(Math.max(0, sec) / 60);
+  const h = Math.floor(totalMin / 60), m = totalMin % 60;
   return h ? h + t.hourShort + ' ' + m + t.minShort : m + t.minShort;
 }
 // Pull the log from the background. Throttled so the applySnapshot call while
@@ -2096,9 +2220,11 @@ function starCellNode(off) {
   // theme brightens past the accent toward accentText2; light theme deepens from
   // a pale wash to the full accent) AND star size — empty days shrink to a faint
   // dot while heavy days fill the whole cell and glow.
+  // Blends are computed here rather than with CSS color-mix(), which needs Chrome
+  // 111 — the extension itself runs on 109+ (the last Chrome for Windows 7/8.1).
   const ramp = state.theme === 'dark'
-    ? [c.track, `color-mix(in srgb, ${c.accent} 60%, ${c.panel})`, c.accent, c.accentText, c.accentText2]
-    : [c.track, `color-mix(in srgb, ${c.accent} 35%, #fff)`, `color-mix(in srgb, ${c.accent} 60%, #fff)`, `color-mix(in srgb, ${c.accent} 85%, #fff)`, c.accent];
+    ? [c.track, mixHex(c.accent, c.panel, 0.6), c.accent, c.accentText, c.accentText2]
+    : [c.track, mixHex(c.accent, '#ffffff', 0.35), mixHex(c.accent, '#ffffff', 0.6), mixHex(c.accent, '#ffffff', 0.85), c.accent];
   const scale = [0.28, 0.58, 0.72, 0.86, 1][lvl];
   const cell = el('div', `width:18px;height:18px;flex:none;color:${ramp[lvl]};opacity:${lvl ? 1 : 0.5};${lvl === 4 ? `filter:drop-shadow(0 0 4px ${c.glow});` : ''}`, { title: key + ' · ' + fmtDur(sec) });
   // viewBox cropped to the star's bounds (it spans ~15.6 of units 4-20) so at
@@ -2110,9 +2236,9 @@ function openStreakSheet() {
   const c = T(), t = L();
   const app = appRoot();
   closeModalSheet();
-  const overlay = el('div', 'position:absolute;inset:0;background:rgba(5,15,10,0.5);display:flex;align-items:flex-end;z-index:21;animation:qfade .15s ease;', { onClick: closeModalSheet });
+  const overlay = el('div', 'position:absolute;inset:0;background:rgba(5,15,10,0.5);display:flex;align-items:flex-end;z-index:21;animation:qfade .15s ease;', { onClick: closeModalSheet, tabbable: false });
   overlay.classList.add('qdim');
-  const sheet = el('div', `width:100%;background:${c.panel};border-radius:20px 20px 0 0;padding:20px 18px 22px;box-shadow:0 -8px 30px rgba(0,0,0,0.4);`, { onClick: (e) => e.stopPropagation() });
+  const sheet = el('div', `width:100%;background:${c.panel};border-radius:20px 20px 0 0;padding:20px 18px 22px;box-shadow:0 -8px 30px rgba(0,0,0,0.4);`, { onClick: (e) => e.stopPropagation(), tabbable: false });
   sheet.classList.add('qsheet');
   sheet.appendChild(el('div', `width:38px;height:4px;border-radius:4px;background:${c.line2};margin:0 auto 16px;`));
   sheet.appendChild(el('div', `font-size:16px;font-weight:700;color:${c.text};`, { text: t.streakTitle }));
@@ -2146,7 +2272,7 @@ function openStreakSheet() {
   sheet.appendChild(grid);
   sheet.appendChild(el('div', `font-size:10.5px;color:${c.faint};text-align:center;margin-top:12px;`, { text: t.streakGoalNote }));
 
-  overlay.appendChild(sheet); overlay.id = 'modalSheet'; app.appendChild(overlay);
+  overlay.appendChild(sheet); mountSheet(overlay, sheet, t.streakTitle, 'modalSheet');
 }
 
 /* ----------------------------------------------------------------------------
@@ -2266,7 +2392,9 @@ function homeScreen() {
 
   // Before the first play this is a "Quick start" suggestion, not real history.
   const lpHeading = sectionHeading(state.hasPlayed ? t.lastPlayed : t.quickStart, '22px 0 10px');
-  scroll.appendChild(lpHeading); refs.homeHeading = lpHeading;
+  // Ref the LABEL, not the row: the row also holds the mushaf diamond + hairline,
+  // and writing textContent on it wiped them (leaving unstyled black text).
+  scroll.appendChild(lpHeading); refs.homeHeading = lpHeading.firstChild;
 
   if (lastWasRadio) {
     // Last-played card == the live radio.
@@ -2315,7 +2443,11 @@ function homeScreen() {
   patchRateCard();   // fills immediately when the log is already in memory
 
   scroll.appendChild(sectionHeading(t.reciters, '22px 0 4px'));
-  fillReciterSections(scroll, null, false);
+  // The full 120-reciter list is ~90% of home's build cost and sits below the
+  // fold, so it fills in right after the first paint instead of delaying it.
+  const recWrap = el('div');
+  scroll.appendChild(recWrap);
+  afterPaint(() => { if (recWrap.isConnected !== false && state.screen === 'home') fillReciterSections(recWrap, null, false); });
   scroll.appendChild(kofiButton());
   root.appendChild(scroll);
 
@@ -2372,7 +2504,10 @@ let homeCardReciterId = null;
 function patchHomeLastPlayed() {
   renderHomeBtn();           // play/pause icon tracks live playback state
   if (!refs.homeName) return;
-  if (refs.homeHeading) refs.homeHeading.textContent = state.hasPlayed ? L().lastPlayed : L().quickStart;
+  if (refs.homeHeading) {
+    const heading = state.hasPlayed ? L().lastPlayed : L().quickStart;
+    if (refs.homeHeading.textContent !== heading) refs.homeHeading.textContent = heading;
+  }
   // Progress line along the card's bottom edge (applies to uploads too).
   if (refs.homeFill) refs.homeFill.style.width = (state.duration ? Math.min(100, state.elapsed / state.duration * 100) : 0).toFixed(2) + '%';
   // A local upload's card has a different shape (glyph + name, no reciter colour).
@@ -2479,7 +2614,8 @@ function browseScreen() {
   const sb = el('div', 'padding:14px 16px 8px;');
   const sbox = el('div', `display:flex;align-items:center;gap:10px;height:44px;background:${c.panel2};border:1px solid ${c.line2};border-radius:12px;padding:0 14px;`);
   sbox.appendChild(svg(ICON.search(c.faint)));
-  const input = el('input', `flex:1;border:none;outline:none;background:transparent;font-family:inherit;font-size:14.5px;color:${c.text};`, { value: state.search, placeholder: state.tab === 'reciters' ? t.searchReciter : t.searchSurah, onInput: (e) => { state.search = e.target.value; if (refs.browseList) refs.browseList.classList.remove('qstagger'); patchBrowseList(); } });
+  const refill = debounce(() => { if (refs.browseList) refs.browseList.classList.remove('qstagger'); patchBrowseList(); }, 120);
+  const input = el('input', `flex:1;border:none;outline:none;background:transparent;font-family:inherit;font-size:14.5px;color:${c.text};`, { value: state.search, placeholder: state.tab === 'reciters' ? t.searchReciter : t.searchSurah, 'aria-label': state.tab === 'reciters' ? t.searchReciter : t.searchSurah, onInput: (e) => { state.search = e.target.value; refill(); } });
   sbox.appendChild(input); sb.appendChild(sbox); root.appendChild(sb);
 
   // Category filter chips (Reciters tab only) — a horizontally-scrollable row of
@@ -2534,7 +2670,7 @@ function refreshCatChips() {
 }
 function fillBrowseList() {
   const list = refs.browseList; if (!list) return;
-  const q = state.search.trim().toLowerCase();
+  const q = normSearch(state.search.trim());
   const cat = state.tab === 'reciters' ? state.browseCat : 'all';
   list.innerHTML = '';
   // With an empty search box AND no category filter, lead with the user's recent
@@ -2542,10 +2678,10 @@ function fillBrowseList() {
   if (!q && cat === 'all') fillRecentSection(list);
   const before = list.childElementCount;
   if (state.tab === 'reciters') {
-    fillReciterSections(list, (r) => (cat === 'all' || r.cat === cat) && (!q || reciterLabel(r).toLowerCase().includes(q) || r.en.toLowerCase().includes(q)), true,
+    fillReciterSections(list, (r) => (cat === 'all' || r.cat === cat) && reciterMatches(r, q), true,
       (node, r) => recordOnPick(node, 'reciter', r.id));
   } else {
-    chapters.filter((s) => !q || s.name.toLowerCase().includes(q) || (s.arabic && s.arabic.includes(q)) || s.num === q)
+    chapters.filter((s) => surahMatches(s, q))
       .forEach((ch) => list.appendChild(recordOnPick(surahRowNode(ch), 'surah', ch.num)));
   }
   // Searching but nothing matched: show a quiet empty state instead of a blank list.
@@ -2622,7 +2758,8 @@ function pickSurahScreen() {
   const sb = el('div', 'padding:10px 16px 6px;');
   const sbox = el('div', `display:flex;align-items:center;gap:10px;height:44px;background:${c.panel2};border:1px solid ${c.line2};border-radius:12px;padding:0 14px;`);
   sbox.appendChild(svg(ICON.search(c.faint)));
-  const input = el('input', `flex:1;border:none;outline:none;background:transparent;font-family:inherit;font-size:14.5px;color:${c.text};`, { value: state.pickSurahSearch, placeholder: t.searchSurah, onInput: (e) => { state.pickSurahSearch = e.target.value; if (refs.pickSurahList) refs.pickSurahList.classList.remove('qstagger'); fillPickSurahList(); } });
+  const refill = debounce(() => { if (refs.pickSurahList) refs.pickSurahList.classList.remove('qstagger'); fillPickSurahList(); }, 120);
+  const input = el('input', `flex:1;border:none;outline:none;background:transparent;font-family:inherit;font-size:14.5px;color:${c.text};`, { value: state.pickSurahSearch, placeholder: t.searchSurah, 'aria-label': t.searchSurah, onInput: (e) => { state.pickSurahSearch = e.target.value; refill(); } });
   sbox.appendChild(input); sb.appendChild(sbox); root.appendChild(sb);
 
   const list = el('div', 'flex:1;overflow-y:auto;padding:4px 16px 14px;'); list.className = 'qscroll qfademask qstagger';
@@ -2636,16 +2773,17 @@ function pickSurahScreen() {
 function fillPickSurahList() {
   const list = refs.pickSurahList; if (!list) return;
   const rid = state.pickReciterId;
-  const q = state.pickSurahSearch.trim().toLowerCase();
+  const q = normSearch(state.pickSurahSearch.trim());
   list.innerHTML = '';
   chapters
-    .filter((s) => !q || s.name.toLowerCase().includes(q) || (s.arabic && s.arabic.includes(q)) || s.num === q)
-    .forEach((ch) => list.appendChild(recordOnPick(surahRowNode(ch, (c2) => play({ reciterId: rid, surahNum: c2.num }), { kind: 'builtin', reciterId: rid, surahNum: String(ch.num) }), 'reciter', rid)));
+    .filter((s) => surahMatches(s, q))
+    .forEach((ch) => list.appendChild(recordOnPick(surahRowNode(ch, (c2) => play({ reciterId: rid, surahNum: c2.num }), { kind: 'builtin', reciterId: rid, surahNum: String(ch.num) }, !surahAvailable(rid, ch.num)), 'reciter', rid)));
 }
 // Where the picker's Back goes: the screen the user came from (browse/home), else home.
 function pickSurahBackTarget() {
   const p = state.prevScreen;
-  return (p === 'browse' || p === 'home' || p === 'favorites' || p === 'surahs') ? p : 'home';
+  // 'player': the picker opened from the player's surah chip returns there.
+  return (p === 'browse' || p === 'home' || p === 'favorites' || p === 'surahs' || p === 'player') ? p : 'home';
 }
 
 // Reciter picker for a chosen surah (mirror of pickSurahScreen): the user picks who
@@ -2670,7 +2808,8 @@ function pickReciterScreen() {
   const sb = el('div', 'padding:10px 16px 6px;');
   const sbox = el('div', `display:flex;align-items:center;gap:10px;height:44px;background:${c.panel2};border:1px solid ${c.line2};border-radius:12px;padding:0 14px;`);
   sbox.appendChild(svg(ICON.search(c.faint)));
-  const input = el('input', `flex:1;border:none;outline:none;background:transparent;font-family:inherit;font-size:14.5px;color:${c.text};`, { value: state.pickReciterSearch, placeholder: t.searchReciter, onInput: (e) => { state.pickReciterSearch = e.target.value; if (refs.pickReciterList) refs.pickReciterList.classList.remove('qstagger'); fillPickReciterList(); } });
+  const refill = debounce(() => { if (refs.pickReciterList) refs.pickReciterList.classList.remove('qstagger'); fillPickReciterList(); }, 120);
+  const input = el('input', `flex:1;border:none;outline:none;background:transparent;font-family:inherit;font-size:14.5px;color:${c.text};`, { value: state.pickReciterSearch, placeholder: t.searchReciter, 'aria-label': t.searchReciter, onInput: (e) => { state.pickReciterSearch = e.target.value; refill(); } });
   sbox.appendChild(input); sb.appendChild(sbox); root.appendChild(sb);
 
   const list = el('div', 'flex:1;overflow-y:auto;padding:4px 16px 14px;'); list.className = 'qscroll';
@@ -2684,15 +2823,16 @@ function pickReciterScreen() {
 function fillPickReciterList() {
   const list = refs.pickReciterList; if (!list) return;
   const sNum = state.pickSurahNum;
-  const q = state.pickReciterSearch.trim().toLowerCase();
+  const q = normSearch(state.pickReciterSearch.trim());
   list.innerHTML = '';
   fillReciterSections(
     list,
-    (r) => !q || reciterLabel(r).toLowerCase().includes(q) || r.en.toLowerCase().includes(q),
+    (r) => reciterMatches(r, q),
     true,
     (node) => recordOnPick(node, 'surah', sNum),                 // record the picked surah
     (r) => play({ reciterId: r.id, surahNum: sNum }),            // tap plays this reciter + the chosen surah
-    (r) => ({ kind: 'builtin', reciterId: r.id, surahNum: String(sNum) })  // addable entry
+    (r) => ({ kind: 'builtin', reciterId: r.id, surahNum: String(sNum) }),  // addable entry
+    (r) => !surahAvailable(r.id, sNum)                           // dim reciters without this surah
   );
 }
 
@@ -3136,7 +3276,15 @@ function playerScreen() {
   // The visible track is thin (6px), but the interactive area is a taller transparent
   // wrapper so the seek target is easy to hit. Seek math uses the inner track's rect.
   const bar = el('div', `flex:1;height:6px;background:${c.track};border-radius:6px;position:relative;transition:height .12s ease;`);
-  const hit = el('div', 'flex:1;height:24px;display:flex;align-items:center;cursor:pointer;touch-action:none;');
+  // A real slider for keyboard + screen-reader users: ←/→ (and ↑/↓) skip 15 s,
+  // Home jumps to the start; value/valuetext are kept current by patchSeekAria.
+  const hit = el('div', 'flex:1;height:24px;display:flex;align-items:center;cursor:pointer;touch-action:none;', { role: 'slider', tabindex: '0', 'aria-label': t.aSeek, 'aria-valuemin': '0' });
+  hit.addEventListener('keydown', (e) => {
+    const step = { ArrowRight: 15, ArrowUp: 15, ArrowLeft: -15, ArrowDown: -15 }[e.key];
+    if (step == null && e.key !== 'Home') return;
+    e.preventDefault(); e.stopPropagation();   // don't also run the popup-wide arrow keys
+    if (e.key === 'Home') seekTo(0); else skip(step);
+  });
   const pct = (state.duration ? state.elapsed / state.duration * 100 : 0).toFixed(2) + '%';
   const fill = el('div', `height:100%;border-radius:6px;background:${c.accent};width:${pct};`);
   // The knob grows on hover/drag (set via CSS class) so grabbing it feels physical.
@@ -3188,11 +3336,11 @@ function playerScreen() {
   // Transport is conventionally LTR (prev on the left, next on the right) even when
   // the UI is RTL — so force LTR on the controls row.
   const ctrls = el('div', 'display:flex;align-items:center;justify-content:center;gap:16px;margin-top:12px;direction:ltr;');
-  const prevSurahBtn = el('div', `width:40px;height:40px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.sub};`, { onClick: () => gotoSurah(-1) }); prevSurahBtn.classList.add('hoverable'); prevSurahBtn.appendChild(svg(ICON.prevTrack(22)));
-  const sb1 = el('div', `width:46px;height:46px;border-radius:50%;border:1.6px solid ${c.line2};display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.text};position:relative;`, { onClick: () => skip(-15) }); sb1.classList.add('hoverable'); sb1.appendChild(svg(ICON.skipBack)); sb1.appendChild(el('span', `position:absolute;font-size:8.5px;font-weight:700;color:${c.text};margin-top:2px;`, { text: '15' }));
+  const prevSurahBtn = el('div', `width:40px;height:40px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.sub};`, { onClick: () => gotoSurah(-1), title: t.aPrevSurah }); prevSurahBtn.classList.add('hoverable'); prevSurahBtn.appendChild(svg(ICON.prevTrack(22)));
+  const sb1 = el('div', `width:46px;height:46px;border-radius:50%;border:1.6px solid ${c.line2};display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.text};position:relative;`, { onClick: () => skip(-15), title: t.aBack15 }); sb1.classList.add('hoverable'); sb1.appendChild(svg(ICON.skipBack)); sb1.appendChild(el('span', `position:absolute;font-size:8.5px;font-weight:700;color:${c.text};margin-top:2px;pointer-events:none;`, { text: '15', 'aria-hidden': 'true' }));
   const playBtn = el('div', `width:72px;height:72px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 10px 26px -6px ${c.glow}, 0 4px 12px -4px ${c.shadow};`, { onClick: togglePlay });
-  const sf1 = el('div', `width:46px;height:46px;border-radius:50%;border:1.6px solid ${c.line2};display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.text};position:relative;`, { onClick: () => skip(15) }); sf1.classList.add('hoverable'); sf1.appendChild(svg(ICON.skipFwd)); sf1.appendChild(el('span', `position:absolute;font-size:8.5px;font-weight:700;color:${c.text};margin-top:2px;`, { text: '15' }));
-  const nextSurahBtn = el('div', `width:40px;height:40px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.sub};`, { onClick: () => gotoSurah(1) }); nextSurahBtn.classList.add('hoverable'); nextSurahBtn.appendChild(svg(ICON.nextTrack(22)));
+  const sf1 = el('div', `width:46px;height:46px;border-radius:50%;border:1.6px solid ${c.line2};display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.text};position:relative;`, { onClick: () => skip(15), title: t.aFwd15 }); sf1.classList.add('hoverable'); sf1.appendChild(svg(ICON.skipFwd)); sf1.appendChild(el('span', `position:absolute;font-size:8.5px;font-weight:700;color:${c.text};margin-top:2px;pointer-events:none;`, { text: '15', 'aria-hidden': 'true' }));
+  const nextSurahBtn = el('div', `width:40px;height:40px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.sub};`, { onClick: () => gotoSurah(1), title: t.aNextSurah }); nextSurahBtn.classList.add('hoverable'); nextSurahBtn.appendChild(svg(ICON.nextTrack(22)));
   // Live radio: only the play/pause (stop) button — no seek, skip, or surah nav.
   // Local upload: a standalone file — keep seek/skip, but drop the surah next/prev
   // buttons (there's no surah list to walk).
@@ -3211,13 +3359,20 @@ function playerScreen() {
   // and follows the global Alt+Shift+↑/↓/M shortcuts. Forced LTR like the seek
   // bar: left-to-right growth is the universal volume convention.
   const volWrap = el('div', 'display:flex;align-items:center;justify-content:center;margin-top:6px;direction:ltr;min-height:36px;');
-  const volBtn = el('div', `width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.sub};flex:none;`, { title: t.tipVolume, onClick: () => { state.volOpen = !state.volOpen; renderVolPanel(); } });
+  const volBtn = el('div', `width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.sub};flex:none;`, { title: t.tipVolume, 'aria-expanded': String(!!state.volOpen), onClick: () => { state.volOpen = !state.volOpen; renderVolPanel(); } });
   volBtn.classList.add('hoverable');
   volBtn.appendChild(svg(volIcon(19)));
   const volPanel = el('div', 'display:flex;align-items:center;overflow:hidden;transition:max-width .28s cubic-bezier(.22,1,.36,1), opacity .22s ease;');
   const vpct = Math.round(state.volume * 100) + '%';
   const vbar = el('div', `width:148px;height:5px;background:${c.track};border-radius:5px;position:relative;flex:none;`);
-  const vhit = el('div', 'height:28px;display:flex;align-items:center;cursor:pointer;touch-action:none;flex:none;padding:0 8px 0 10px;');
+  // Keyboard: ←/↓ and →/↑ step 5 %, Home/End = 0/100 % (focusable only while open).
+  const vhit = el('div', 'height:28px;display:flex;align-items:center;cursor:pointer;touch-action:none;flex:none;padding:0 8px 0 10px;', { role: 'slider', 'aria-label': t.volume, 'aria-valuemin': '0', 'aria-valuemax': '100' });
+  vhit.addEventListener('keydown', (e) => {
+    const step = { ArrowRight: 0.05, ArrowUp: 0.05, ArrowLeft: -0.05, ArrowDown: -0.05 }[e.key];
+    if (step == null && e.key !== 'Home' && e.key !== 'End') return;
+    e.preventDefault(); e.stopPropagation();   // don't also run the popup-wide arrow keys
+    setVol(e.key === 'Home' ? 0 : e.key === 'End' ? 1 : state.volume + step);
+  });
   const vfill = el('div', `height:100%;border-radius:5px;background:${c.accent};width:${vpct};`);
   const vknob = el('div', `position:absolute;top:50%;transform:translate(-50%,-50%);left:${vpct};width:12px;height:12px;border-radius:50%;background:#fff;border:2.5px solid ${c.accent};box-shadow:0 1px 4px rgba(0,0,0,0.3);`);
   vbar.appendChild(vfill); vbar.appendChild(vknob); vhit.appendChild(vbar);
@@ -3233,11 +3388,14 @@ function playerScreen() {
   const renderVolPanel = () => {
     volPanel.style.maxWidth = state.volOpen ? '210px' : '0';
     volPanel.style.opacity = state.volOpen ? '1' : '0';
+    vhit.tabIndex = state.volOpen ? 0 : -1;          // a collapsed slider isn't a tab stop
+    volBtn.setAttribute('aria-expanded', String(!!state.volOpen));
   };
   renderVolPanel();
   volWrap.appendChild(volBtn); volWrap.appendChild(volPanel);
   top.appendChild(volWrap);
-  refs.volBtn = volBtn; refs.volFill = vfill; refs.volKnob = vknob; refs.volPct = vlabel;
+  refs.volBtn = volBtn; refs.volFill = vfill; refs.volKnob = vknob; refs.volPct = vlabel; refs.volSlider = vhit;
+  patchVolume();   // sets the slider's ARIA value
 
   // "Up next" chip — names what the background will play after this track (the
   // next playlist item or the next surah in the active order), so continuous
@@ -3257,9 +3415,10 @@ function playerScreen() {
     refs.upNextWrap = un; refs.upNextName = nm;
   }
 
-  refs.playBtn = playBtn; refs.seekBar = bar; refs.seekHit = hit; refs.skipBack = sb1; refs.skipFwd = sf1;
+  refs.playBtn = playBtn; refs.seekBar = bar; refs.seekHit = state.isLive ? null : hit; refs.skipBack = sb1; refs.skipFwd = sf1;
   renderPlayButton();   // status-aware (play / pause / loading spinner / retry)
   renderSeekEnabled();  // dim + disable the scrubber + skip buttons until seekable
+  patchSeekAria(state.elapsed);
   scroll.appendChild(top);
 
   // The ayah card (live verse follow-along) is meaningless for a live broadcast (no
@@ -3334,13 +3493,17 @@ function fillAyahCard() {
     const err = el('div', 'display:flex;align-items:center;gap:10px;');
     const ic = el('div', 'color:#c0473c;flex:none;display:flex;'); ic.appendChild(svg(ICON.alert(22)));
     err.appendChild(ic);
+    const missing = state.errorKind === 'missing';
     const etxt = el('div', 'flex:1;min-width:0;');
     etxt.appendChild(el('div', `font-size:13.5px;font-weight:600;color:${c.text};`, { text: t.loadErrorTitle }));
-    etxt.appendChild(el('div', `font-size:12.5px;color:${c.faint};margin-top:1px;`, { text: t.loadErrorNote }));
+    etxt.appendChild(el('div', `font-size:12.5px;color:${c.faint};margin-top:1px;`, { text: missing ? t.notAvailable : t.loadErrorNote }));
     err.appendChild(etxt);
-    const retry = el('div', `flex:none;padding:7px 14px;border-radius:20px;background:${c.accent};color:#fff;font-size:12.5px;font-weight:600;cursor:pointer;`, { text: t.retry, onClick: () => play({}) });
-    retry.classList.add('hoverable');
-    err.appendChild(retry);
+    // Retrying a file the server doesn't have can't help — offer it for network errors only.
+    if (!missing) {
+      const retry = el('div', `flex:none;padding:7px 14px;border-radius:20px;background:${c.accent};color:#fff;font-size:12.5px;font-weight:600;cursor:pointer;`, { text: t.retry, onClick: () => play({}) });
+      retry.classList.add('hoverable');
+      err.appendChild(retry);
+    }
     card.appendChild(err);
     return;
   }
@@ -3356,7 +3519,10 @@ function fillAyahCard() {
     card.appendChild(badge);
   }
   if (v && v.arabic) {
-    card.appendChild(el('div', `font-family:'Amiri','Noto Naskh Arabic',serif;font-size:23px;line-height:2.0;color:${c.text};text-align:right;direction:rtl;`, { text: v.arabic }));
+    // 'Amiri Quran' is the Amiri Arabic face declared WITHOUT a unicode-range (see
+    // fonts.css): with the range split, a space + waqf-mark pair (in ~42 % of
+    // verses) had no single face to shape in and fell back to Times New Roman.
+    card.appendChild(el('div', `font-family:'Amiri Quran','Amiri',serif;font-size:23px;line-height:2.0;color:${c.text};text-align:right;direction:rtl;`, { text: v.arabic, lang: 'ar' }));
     if (vlang.tid && v.translation) {
       // Mushaf-style rule between the verse and its translation: hairlines meeting
       // at a small 8-point star, echoing the ayah-marker rosette.
@@ -3366,7 +3532,7 @@ function fillAyahCard() {
       star.innerHTML = `<svg viewBox="0 0 100 100" width="100%" height="100%"><g fill="none" stroke="currentColor" stroke-width="7"><rect x="22" y="22" width="56" height="56"/><rect x="22" y="22" width="56" height="56" transform="rotate(45 50 50)"/></g></svg>`;
       rule.appendChild(hair('right')); rule.appendChild(star); rule.appendChild(hair('left'));
       card.appendChild(rule);
-      card.appendChild(el('div', `font-size:13.5px;color:${c.sub};line-height:1.6;text-align:${align};direction:${dir};`, { text: v.translation }));
+      card.appendChild(el('div', `font-size:13.5px;color:${c.sub};line-height:1.6;text-align:${align};direction:${dir};`, { text: v.translation, lang: vlang.code }));
     }
   } else {
     // total>0 but no verse yet = waiting for sync; versesSurah matching but empty =
@@ -3385,31 +3551,46 @@ function patchProgress() {
   const pct = (state.duration ? el2 / state.duration * 100 : 0).toFixed(2) + '%';
   refs.fill.style.width = pct; refs.knob.style.left = pct;
   refs.elapsed.textContent = fmt(el2); refs.duration.textContent = fmt(state.duration);
+  patchSeekAria(el2);
+}
+// Keep the seek slider's ARIA value in step — in whole seconds, so the attributes
+// change about once a second rather than on every ~4 Hz snapshot.
+function patchSeekAria(sec) {
+  const s = refs.seekHit; if (!s) return;
+  const max = Math.round(state.duration || 0), now = Math.min(Math.round(sec || 0), max || Math.round(sec || 0));
+  if (s._ariaNow === now && s._ariaMax === max) return;
+  s._ariaNow = now; s._ariaMax = max;
+  s.setAttribute('aria-valuemax', String(max));
+  s.setAttribute('aria-valuenow', String(now));
+  s.setAttribute('aria-valuetext', L().aPosOf(fmt(now), fmt(max)));
 }
 // The big transport button reflects the real status: a spinner while loading, a
 // retry arrow (red) after a load error, otherwise play/pause. Built once and
 // re-rendered in place on every snapshot so it never goes stale.
 function renderPlayButton() {
   const btn = refs.playBtn; if (!btn) return;
-  const c = T();
   btn.classList.add('qplay'); // hover-lift / press-in animation
-  btn.innerHTML = '';
-  let icon, iconKey;
-  if (state.status === 'error') {
-    btn.style.background = 'linear-gradient(135deg, #d15347 0%, #b23a30 100%)';
-    icon = svg(ICON.retry(28, '#fff')); iconKey = 'err';
-  } else if (state.status === 'loading') {
-    btn.style.background = accentGradient();
-    icon = svg(ICON.spinner(30, '#fff')); iconKey = 'load';
-  } else {
-    btn.style.background = accentGradient();
-    icon = svg(state.playing ? ICON.pauseWhite(26) : ICON.playWhite(28)); iconKey = state.playing ? 'pause' : 'play';
+  const iconKey = state.status === 'error' ? 'err' : state.status === 'loading' ? 'load' : state.playing ? 'pause' : 'play';
+  if (btn._ik !== iconKey) {
+    btn.innerHTML = '';
+    let icon;
+    if (iconKey === 'err') {
+      btn.style.background = 'linear-gradient(135deg, #d15347 0%, #b23a30 100%)';
+      icon = svg(ICON.retry(28, '#fff'));
+    } else if (iconKey === 'load') {
+      btn.style.background = accentGradient();
+      icon = svg(ICON.spinner(30, '#fff'));
+    } else {
+      btn.style.background = accentGradient();
+      icon = svg(state.playing ? ICON.pauseWhite(26) : ICON.playWhite(28));
+    }
+    // Morph: when the glyph actually changes (play→pause etc.) the new icon pops in
+    // with a springy scale instead of hard-swapping.
+    if (btn._ik) icon.classList.add('qpopicon');
+    btn._ik = iconKey;
+    btn.appendChild(icon);
+    btn.setAttribute('aria-label', playLabel(iconKey));
   }
-  // Morph: when the glyph actually changes (play→pause etc.) the new icon pops in
-  // with a springy scale instead of hard-swapping.
-  if (btn._ik && btn._ik !== iconKey) icon.classList.add('qpopicon');
-  btn._ik = iconKey;
-  btn.appendChild(icon);
   if (refs.wave) Array.from(refs.wave.children).forEach((s) => { s.style.animationPlayState = state.playing ? 'running' : 'paused'; });
 }
 // Backwards-compatible alias used by snapshot handling.
@@ -3418,7 +3599,7 @@ function patchPlayButton() { renderPlayButton(); }
 // so reflect that: dim the scrubber and drop the pointer cursor until it's seekable.
 function renderSeekEnabled() {
   const seekable = state.duration > 0 && state.status !== 'error';
-  if (refs.seekHit) refs.seekHit.style.cursor = seekable ? 'pointer' : 'default';
+  if (refs.seekHit) { refs.seekHit.style.cursor = seekable ? 'pointer' : 'default'; refs.seekHit.setAttribute('aria-disabled', String(!seekable)); }
   if (refs.seekBar) refs.seekBar.style.opacity = seekable ? '1' : '0.55';
   // ±15s skip buttons are meaningless without a loaded track — dim to match.
   [refs.skipBack, refs.skipFwd].forEach((b) => { if (b) { b.style.opacity = seekable ? '1' : '0.4'; b.style.cursor = seekable ? 'pointer' : 'default'; } });
@@ -3458,9 +3639,9 @@ function patchFavoriteBtn() {
 function openSleepSheet() {
   const c = T(), t = L();
   const app = appRoot();
-  const overlay = el('div', 'position:absolute;inset:0;background:rgba(5,15,10,0.5);display:flex;align-items:flex-end;z-index:20;animation:qfade .15s ease;', { onClick: closeSleepSheet });
+  const overlay = el('div', 'position:absolute;inset:0;background:rgba(5,15,10,0.5);display:flex;align-items:flex-end;z-index:20;animation:qfade .15s ease;', { onClick: closeSleepSheet, tabbable: false });
   overlay.classList.add('qdim');
-  const sheet = el('div', `width:100%;background:${c.panel};border-radius:20px 20px 0 0;padding:20px 18px 22px;box-shadow:0 -8px 30px rgba(0,0,0,0.4);`, { onClick: (e) => e.stopPropagation() });
+  const sheet = el('div', `width:100%;background:${c.panel};border-radius:20px 20px 0 0;padding:20px 18px 22px;box-shadow:0 -8px 30px rgba(0,0,0,0.4);`, { onClick: (e) => e.stopPropagation(), tabbable: false });
   sheet.classList.add('qsheet');
   sheet.appendChild(el('div', `width:38px;height:4px;border-radius:4px;background:${c.line2};margin:0 auto 16px;`));
   sheet.appendChild(el('div', `font-size:16px;font-weight:700;color:${c.text};margin-bottom:14px;`, { text: t.sleepTimer }));
@@ -3472,16 +3653,23 @@ function openSleepSheet() {
     sheet.appendChild(opt);
   });
   overlay.appendChild(sheet);
-  overlay.id = 'sleepSheet';
-  app.appendChild(overlay);
+  mountSheet(overlay, sheet, t.sleepTimer, 'sleepSheet');
 }
-function closeSleepSheet() { state.sleepOpen = false; const s = document.getElementById('sleepSheet'); if (s) s.remove(); }
+function closeSleepSheet() { state.sleepOpen = false; const s = document.getElementById('sleepSheet'); if (s) { s.remove(); restoreSheetFocus(); } }
 function pickSleep(m, label) {
   state.sleepMin = m; applySleepTimer(); savePersisted();
   closeSleepSheet();
+  patchSleepPill();
   const t = L();
-  if (refs.sleepBtn) { styleToolPill(refs.sleepBtn, m !== 0); if (refs.sleepBtn._lbl) refs.sleepBtn._lbl.textContent = m !== 0 ? t.timerOn : t.sleepTimer; }
   flash(m === 0 ? t.sleepOff : t.sleepSet(label));
+}
+// Re-style the player's Sleep pill from state.sleepMin (also driven by snapshots,
+// since the background clears the timer when it fires).
+function patchSleepPill() {
+  if (!refs.sleepBtn) return;
+  const t = L();
+  styleToolPill(refs.sleepBtn, state.sleepMin !== 0);
+  if (refs.sleepBtn._lbl) refs.sleepBtn._lbl.textContent = state.sleepMin !== 0 ? t.timerOn : t.sleepTimer;
 }
 
 /* ----------------------------------------------------------------------------
@@ -3489,15 +3677,36 @@ function pickSleep(m, label) {
  * reliably inside an MV3 extension popup (they can no-op or close the popup), so
  * destructive confirms and text input use these bottom sheets instead.
  * -------------------------------------------------------------------------- */
-function closeModalSheet() { const s = document.getElementById('modalSheet'); if (s) s.remove(); }
+function closeModalSheet() { const s = document.getElementById('modalSheet'); if (s) { s.remove(); restoreSheetFocus(); } }
+// Shared bottom-sheet wiring: dialog semantics for screen readers, focus moved into
+// the sheet, and handed back to whatever opened it on close (Escape closes too — see
+// the keydown handler). Backdrops and the sheet's click guard are tabbable:false.
+let sheetReturnFocus = null;
+function mountSheet(overlay, sheet, label, id) {
+  sheet.setAttribute('role', 'dialog');
+  sheet.setAttribute('aria-modal', 'true');
+  if (label) sheet.setAttribute('aria-label', label);
+  overlay.id = id;
+  sheetReturnFocus = document.activeElement || null;
+  appRoot().appendChild(overlay);
+  setTimeout(() => {
+    if (!overlay.isConnected) return;
+    const first = sheet.querySelector('input, [tabindex="0"]');
+    try { if (first) first.focus(); } catch (_) {}
+  }, 30);
+}
+function restoreSheetFocus() {
+  const f = sheetReturnFocus; sheetReturnFocus = null;
+  try { if (f && f.isConnected && f.focus) f.focus(); } catch (_) {}
+}
 // title, message, confirmLabel, onConfirm. `danger` tints the confirm button red.
 function confirmSheet({ title, message, confirmLabel, onConfirm, danger }) {
   const c = T(), t = L();
   const app = appRoot();
   closeModalSheet();
-  const overlay = el('div', 'position:absolute;inset:0;background:rgba(5,15,10,0.5);display:flex;align-items:flex-end;z-index:21;animation:qfade .15s ease;', { onClick: closeModalSheet });
+  const overlay = el('div', 'position:absolute;inset:0;background:rgba(5,15,10,0.5);display:flex;align-items:flex-end;z-index:21;animation:qfade .15s ease;', { onClick: closeModalSheet, tabbable: false });
   overlay.classList.add('qdim');
-  const sheet = el('div', `width:100%;background:${c.panel};border-radius:20px 20px 0 0;padding:20px 18px 22px;box-shadow:0 -8px 30px rgba(0,0,0,0.4);`, { onClick: (e) => e.stopPropagation() });
+  const sheet = el('div', `width:100%;background:${c.panel};border-radius:20px 20px 0 0;padding:20px 18px 22px;box-shadow:0 -8px 30px rgba(0,0,0,0.4);`, { onClick: (e) => e.stopPropagation(), tabbable: false });
   sheet.classList.add('qsheet');
   sheet.appendChild(el('div', `width:38px;height:4px;border-radius:4px;background:${c.line2};margin:0 auto 16px;`));
   sheet.appendChild(el('div', `font-size:16px;font-weight:700;color:${c.text};margin-bottom:8px;`, { text: title }));
@@ -3507,16 +3716,16 @@ function confirmSheet({ title, message, confirmLabel, onConfirm, danger }) {
   const ok = el('div', `flex:1;text-align:center;padding:13px;border-radius:12px;background:${danger ? '#c0473c' : c.accent};color:#fff;font-size:14.5px;font-weight:600;cursor:pointer;`, { text: confirmLabel || t.confirm, onClick: () => { closeModalSheet(); onConfirm && onConfirm(); } }); ok.classList.add('hoverable');
   btns.appendChild(cancel); btns.appendChild(ok);
   sheet.appendChild(btns);
-  overlay.appendChild(sheet); overlay.id = 'modalSheet'; app.appendChild(overlay);
+  overlay.appendChild(sheet); mountSheet(overlay, sheet, title, 'modalSheet');
 }
 // title, value, onSubmit(text). A single-line text field with Save/Cancel.
 function promptSheet({ title, value, placeholder, onSubmit }) {
   const c = T(), t = L();
   const app = appRoot();
   closeModalSheet();
-  const overlay = el('div', 'position:absolute;inset:0;background:rgba(5,15,10,0.5);display:flex;align-items:flex-end;z-index:21;animation:qfade .15s ease;', { onClick: closeModalSheet });
+  const overlay = el('div', 'position:absolute;inset:0;background:rgba(5,15,10,0.5);display:flex;align-items:flex-end;z-index:21;animation:qfade .15s ease;', { onClick: closeModalSheet, tabbable: false });
   overlay.classList.add('qdim');
-  const sheet = el('div', `width:100%;background:${c.panel};border-radius:20px 20px 0 0;padding:20px 18px 22px;box-shadow:0 -8px 30px rgba(0,0,0,0.4);`, { onClick: (e) => e.stopPropagation() });
+  const sheet = el('div', `width:100%;background:${c.panel};border-radius:20px 20px 0 0;padding:20px 18px 22px;box-shadow:0 -8px 30px rgba(0,0,0,0.4);`, { onClick: (e) => e.stopPropagation(), tabbable: false });
   sheet.classList.add('qsheet');
   sheet.appendChild(el('div', `width:38px;height:4px;border-radius:4px;background:${c.line2};margin:0 auto 16px;`));
   sheet.appendChild(el('div', `font-size:16px;font-weight:700;color:${c.text};margin-bottom:14px;`, { text: title }));
@@ -3529,7 +3738,7 @@ function promptSheet({ title, value, placeholder, onSubmit }) {
   const ok = el('div', `flex:1;text-align:center;padding:13px;border-radius:12px;background:${c.accent};color:#fff;font-size:14.5px;font-weight:600;cursor:pointer;`, { text: t.save, onClick: submit }); ok.classList.add('hoverable');
   btns.appendChild(cancel); btns.appendChild(ok);
   sheet.appendChild(btns);
-  overlay.appendChild(sheet); overlay.id = 'modalSheet'; app.appendChild(overlay);
+  overlay.appendChild(sheet); mountSheet(overlay, sheet, title, 'modalSheet');
   setTimeout(() => { try { input.focus(); input.select(); } catch (_) {} }, 30);
 }
 
@@ -3554,9 +3763,9 @@ function addToPlaylistSheet(entries, opts) {
   closeModalSheet();
   const multi = entries.length > 1;
 
-  const overlay = el('div', 'position:absolute;inset:0;background:rgba(5,15,10,0.5);display:flex;align-items:flex-end;z-index:21;animation:qfade .15s ease;', { onClick: closeModalSheet });
+  const overlay = el('div', 'position:absolute;inset:0;background:rgba(5,15,10,0.5);display:flex;align-items:flex-end;z-index:21;animation:qfade .15s ease;', { onClick: closeModalSheet, tabbable: false });
   overlay.classList.add('qdim');
-  const sheet = el('div', `width:100%;max-height:78%;display:flex;flex-direction:column;background:${c.panel};border-radius:20px 20px 0 0;padding:18px 0 14px;box-shadow:0 -8px 30px rgba(0,0,0,0.4);`, { onClick: (e) => e.stopPropagation() });
+  const sheet = el('div', `width:100%;max-height:78%;display:flex;flex-direction:column;background:${c.panel};border-radius:20px 20px 0 0;padding:18px 0 14px;box-shadow:0 -8px 30px rgba(0,0,0,0.4);`, { onClick: (e) => e.stopPropagation(), tabbable: false });
   sheet.classList.add('qsheet');
   sheet.appendChild(el('div', `width:38px;height:4px;border-radius:4px;background:${c.line2};margin:0 auto 14px;flex:none;`));
 
@@ -3642,7 +3851,7 @@ function addToPlaylistSheet(entries, opts) {
   const done = el('div', `margin:12px 18px 0;text-align:center;padding:13px;border-radius:12px;background:${c.accent};color:#fff;font-size:14.5px;font-weight:600;cursor:pointer;flex:none;`, { text: t.done, onClick: closeModalSheet }); done.classList.add('hoverable');
   sheet.appendChild(done);
 
-  overlay.appendChild(sheet); overlay.id = 'modalSheet'; app.appendChild(overlay);
+  overlay.appendChild(sheet); mountSheet(overlay, sheet, t.tipAddToPlaylist, 'modalSheet');
 }
 
 // A human label line for an entry (used as the add-sheet subtitle for one item).
@@ -3722,7 +3931,7 @@ function settingsScreen() {
   const togRow = (title, sub, getVal, onToggle) => {
     const row = el('div', 'display:flex;align-items:center;gap:12px;padding:14px;');
     const txt = el('div', 'flex:1;'); txt.appendChild(el('div', `font-size:14.5px;font-weight:500;color:${c.text};`, { text: title })); txt.appendChild(el('div', `font-size:12.5px;color:${c.faint};margin-top:1px;`, { text: sub }));
-    const tog = makeToggle(getVal(), () => { onToggle(); tog._setOn(getVal()); });
+    const tog = makeToggle(getVal(), () => { onToggle(); tog._setOn(getVal()); }, title);
     row.appendChild(txt); row.appendChild(tog);
     return row;
   };
@@ -3814,17 +4023,25 @@ async function loadChapters() {
 // popup closed included — these are the popup-local complements.)
 // Ignored while typing in a field, and when a modifier is held (browser combos).
 document.addEventListener('keydown', (e) => {
+  // Escape closes the topmost bottom sheet — from anywhere, including the
+  // rename/new-playlist text field.
+  if (e.key === 'Escape') {
+    if (document.getElementById('modalSheet')) { e.preventDefault(); closeModalSheet(); return; }
+    if (document.getElementById('sleepSheet')) { e.preventDefault(); closeSleepSheet(); return; }
+  }
   const tag = ((e.target && e.target.tagName) || '').toLowerCase();
   if (tag === 'input' || tag === 'textarea' || e.ctrlKey || e.altKey || e.metaKey) return;
   if (e.key === 'ArrowUp') { e.preventDefault(); nudgeVol(0.05); }
   else if (e.key === 'ArrowDown') { e.preventDefault(); nudgeVol(-0.05); }
   else if (e.key === 'm' || e.key === 'M') toggleMuteVol();
   else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
-    e.preventDefault();   // arrows scroll the list otherwise
     const fwd = e.key === 'ArrowRight';
     // Same conditions under which the on-screen skip buttons act: a loaded,
     // seekable track (live radio has no timeline; skip() no-ops on error/unloaded).
+    // Only then is the key consumed — otherwise it keeps its normal job (scrolling
+    // a horizontal chip row, moving a caret).
     if (state.duration > 0 && state.status !== 'error' && !state.isLive) {
+      e.preventDefault();
       skip(fwd ? 15 : -15);
       flash(fwd ? '+15s' : '−15s');
     }
@@ -3839,24 +4056,38 @@ document.addEventListener('keydown', (e) => {
 
   // Load user uploads from IndexedDB, then migrate/prune favorites (drops local
   // favorites whose upload was deleted; upgrades legacy bare favorites).
-  await refreshUploads();
-  await migrateFavorites();
-  await migratePlaylists();
+  // Read the uploads ONCE, then migrate/prune favorites and playlists against that
+  // list. If IndexedDB can't be read, nothing is pruned (uploadIds stays null).
+  let uploadIds = null;
+  if (typeof TelawatDB !== 'undefined') {
+    try { state.uploads = await TelawatDB.listUploadsStrict(); uploadIds = new Set(state.uploads.map((u) => u.id)); }
+    catch (_) { state.uploads = []; }
+  }
+  await migrateFavorites(uploadIds);
+  await migratePlaylists(uploadIds);
 
   // Sync to whatever the background is currently playing (or recently errored on).
   const snap = await getSnapshot();
   // Volume mirrors the background's persisted value regardless of playback state.
   if (snap && typeof snap.volume === 'number') state.volume = snap.volume;
   if (snap && typeof snap.prevVolume === 'number' && snap.prevVolume > 0) state.prevVolume = snap.prevVolume;
+  // The sleep timer is owned (and cleared when it fires) by the background.
+  if (snap && typeof snap.sleepMin === 'number') state.sleepMin = snap.sleepMin;
   if (snap && (snap.playing || snap.status === 'ready' || snap.status === 'loading' || snap.status === 'error')) {
     state.reciterId = snap.reciterId; state.surahNum = String(snap.surahNum);
     state.playing = snap.playing; state.elapsed = snap.elapsed || 0; state.duration = snap.duration || 0;
-    state.curAyahKey = snap.curAyahKey; state.status = snap.status;
-    state.isLive = !!snap.isLive; if (snap.isLive) state.lastRadio = true;
+    state.curAyahKey = snap.curAyahKey; state.status = snap.status; state.errorKind = snap.errorKind || null;
+    state.isLive = !!snap.isLive; state.lastRadio = !!snap.isLive;
     if (typeof snap.reqId === 'number') lastReqId = snap.reqId;
     state.upNext = snap.upNext || null;
     state.hasPlayed = true;
-    state.screen = 'player';
+    // A RESTORED snapshot (the background came back from storage after a long
+    // pause: paused at the saved spot, resumable) lands on home as usual; only a
+    // session whose audio is still loaded reopens the player.
+    if (!snap.restored) state.screen = 'player';
+    // The background's track is the newest truth (it may have auto-advanced while
+    // the popup was closed) — make it the persisted "last played" too.
+    savePersisted();
   }
   state.prevReciterId = state.reciterId;
 

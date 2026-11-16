@@ -11,7 +11,20 @@
  *   popup  -> bg : {to:'bg', cmd:'getState'}      -> resolves with the snapshot
  *   off    -> bg : {to:'bg', evt, snapshot}       (time/duration/play/pause/ended)
  *   bg     -> *  : {channel:'playback', snapshot} (broadcast; popup listens)
- */
+ *
+ * Two Chrome lifetimes shape this file. The worker is killed ~30 s after its last
+ * event, and the AUDIO_PLAYBACK offscreen document is closed after 30 s without
+ * audio — so after any longer pause BOTH are gone. The current track (reciter,
+ * surah, position, playlist) is therefore persisted, restored on a cold start, and
+ * attached as `source` to resume/toggle/seek/skip so a fresh offscreen document can
+ * reload it at the saved position instead of ignoring the command. */
+
+// Shared surah-availability table (QuranCatalog) — also loaded by the popup.
+try { importScripts('catalog.js'); } catch (_) { /* tests / unavailable: everything counts as available */ }
+function surahAvailable(reciterId, surahNum) {
+  const cat = typeof self !== 'undefined' && self.QuranCatalog;
+  return !cat || cat.surahAvailable(reciterId, surahNum);
+}
 
 const OFFSCREEN_URL = 'offscreen.html';
 
@@ -26,10 +39,29 @@ let snapshot = {
   // popup stamps each play/radio/nav command with an incrementing id and ignores
   // any snapshot carrying an older one — so a late in-flight 'time' report from the
   // PREVIOUS source (e.g. the radio's frequent timeupdate) can't flip the UI back.
+  // Persisted with the track, so a restarted worker never restarts the count at 0.
   reqId: 0,
   volume: 1,      // playback volume 0..1 — owned HERE (persisted), mirrored to the popup
-  prevVolume: 1   // last non-zero volume, so unmute restores where the user was
+  prevVolume: 1,  // last non-zero volume, so unmute restores where the user was
+  hasTrack: false,  // a source has been started (or restored) — resume has something to reload
+  restored: false,  // snapshot came from storage on a cold start, not from live audio
+  errorKind: null,  // 'missing' (file not on the server) | 'network' — set with status 'error'
+  sleepMin: undefined // sleep timer choice: 0 off, -1 end of surah, >0 minutes (undefined = unknown)
 };
+
+// Favorites-playlist mode. When the user hits "Play all" on a list, the popup
+// sends an ordered list of {reciterId, surahNum} pairs. While a playlist is
+// active, auto-advance/next/prev walk this list (varying BOTH reciter and surah)
+// instead of the plain surah list. Cleared the moment the user starts any normal
+// single-recitation playback, so we fall back to the default surah-list behaviour.
+// (Declared up here because the cold-start rehydrate below restores them.)
+let playlist = null;       // [{reciterId, surahNum}] or null when not in playlist mode
+let playlistIndex = -1;    // current position within `playlist`
+// How many consecutive broken entries we've skipped in playlist mode — reset as
+// soon as a source actually plays, capped so an all-broken playlist can't spin.
+let playlistErrorSkips = 0;
+// Highest source-change id minted so far (see nextReq).
+let reqCounter = 0;
 
 // The background is the single owner of the volume (the popup and the offscreen
 // <audio> both follow it): it must outlive the popup, apply to a freshly recreated
@@ -93,6 +125,8 @@ let settings = { autoplay: true, repeat: 'off', shuffle: false };
 //   minutes  > 0 : a chrome.alarms alarm fires at that time and we pause.
 //   endOfSurah   : no alarm; handleEnded() stops at the current track's end
 //                  instead of auto-advancing.
+// snapshot.sleepMin is the single source of truth for the popup's sleep pill: it
+// is cleared here when the timer fires, so the popup never shows a dead timer.
 const SLEEP_ALARM = 'quranSleepTimer';
 let sleepEndOfSurah = false;
 let surahList = ['1']; // ordered list of chapter numbers (natural order)
@@ -117,14 +151,35 @@ let playOrder = null;
 const BG_STORE_KEY = 'quranExtBgSettings';
 function persistSettings() {
   if (chrome.storage && chrome.storage.local) {
-    chrome.storage.local.set({ [BG_STORE_KEY]: { settings, surahList, playOrder, sleepEndOfSurah, volume: snapshot.volume, prevVolume: snapshot.prevVolume, surahNames, trackMeta } });
+    chrome.storage.local.set({ [BG_STORE_KEY]: { settings, surahList, playOrder, sleepEndOfSurah, sleepMin: snapshot.sleepMin, volume: snapshot.volume, prevVolume: snapshot.prevVolume, surahNames, trackMeta } });
   }
+}
+// The current track lives under its own key: its position changes every few
+// seconds while playing, and rewriting the settings blob (surah names, play order)
+// that often would be wasteful.
+const TRACK_KEY = 'quranExtBgTrack';
+const TRACK_PERSIST_MS = 15000;   // position write cadence while playing
+let trackPersistedAt = 0;
+function persistTrack(force) {
+  const now = Date.now();
+  if (!force && now - trackPersistedAt < TRACK_PERSIST_MS) return;
+  trackPersistedAt = now;
+  if (!(chrome.storage && chrome.storage.local)) return;
+  chrome.storage.local.set({ [TRACK_KEY]: {
+    hasTrack: !!snapshot.hasTrack,
+    reciterId: snapshot.reciterId, surahNum: snapshot.surahNum, isLive: !!snapshot.isLive,
+    elapsed: snapshot.isLive ? 0 : (snapshot.elapsed || 0),
+    duration: snapshot.isLive ? 0 : (snapshot.duration || 0),
+    reqId: snapshot.reqId || 0,
+    playlist, playlistIndex,
+    savedAt: now
+  } });
 }
 // True once settings have been restored from storage on this cold start, OR the
 // popup has pushed fresh settings (whichever happens first). Until then the in-memory
 // settings above are just defaults — handleEnded() must NOT auto-advance off them, or
 // a track ending right after a cold start (popup closed) would ignore the user's
-// persisted repeat/shuffle/autoplay. See ensureHydrated().
+// persisted repeat/shuffle/autoplay.
 let settingsHydrated = false;
 function applyStoredSettings(s) {
   if (!s) return;
@@ -132,54 +187,77 @@ function applyStoredSettings(s) {
   if (Array.isArray(s.surahList) && s.surahList.length) surahList = s.surahList.map(String);
   playOrder = Array.isArray(s.playOrder) && s.playOrder.length ? s.playOrder.map(String) : null;
   sleepEndOfSurah = !!s.sleepEndOfSurah;
+  if (typeof s.sleepMin === 'number') snapshot.sleepMin = s.sleepMin;
   if (typeof s.volume === 'number' && isFinite(s.volume)) snapshot.volume = Math.max(0, Math.min(1, s.volume));
   if (typeof s.prevVolume === 'number' && isFinite(s.prevVolume) && s.prevVolume > 0) snapshot.prevVolume = Math.min(1, s.prevVolume);
   if (s.surahNames && typeof s.surahNames === 'object') surahNames = s.surahNames;
   if (s.trackMeta && typeof s.trackMeta === 'object') trackMeta = s.trackMeta;
 }
-// Resolves once the stored settings have been read on this cold start. The global
-// volume-key handler awaits this so an early keypress adjusts the persisted volume.
+// Did anything change the source, or did live audio report, since this worker
+// started? Decides how much of the stored track may be restored (see below).
+let sourceChangedSinceBoot = false;
+let audioReportedSinceBoot = false;
+function applyStoredTrack(t) {
+  if (!t || !t.hasTrack || sourceChangedSinceBoot) return;   // a newer source wins
+  snapshot.reciterId = t.reciterId;
+  snapshot.surahNum = String(t.surahNum);
+  snapshot.isLive = !!t.isLive;
+  snapshot.hasTrack = true;
+  if (typeof t.reqId === 'number' && t.reqId > (snapshot.reqId || 0)) snapshot.reqId = t.reqId;
+  reqCounter = Math.max(reqCounter, snapshot.reqId || 0);
+  playlist = Array.isArray(t.playlist) && t.playlist.length ? t.playlist : null;
+  playlistIndex = playlist ? Math.min(Math.max(0, t.playlistIndex | 0), playlist.length - 1) : -1;
+  // If the (still-open) offscreen doc already reported, its live status/position
+  // are fresher than storage — keep those and only restore the track's identity.
+  if (audioReportedSinceBoot) return;
+  snapshot.elapsed = t.elapsed || 0;
+  snapshot.duration = t.duration || 0;
+  snapshot.curAyahKey = null;
+  snapshot.playing = false;
+  snapshot.status = 'ready';   // paused at the saved spot; resume reloads it
+  snapshot.restored = true;
+}
+// Resolves once the stored settings + track have been read on this cold start.
+// Commands wait for it so they act on the user's real state, not the defaults.
 let hydrating = null;
-function rehydrateSettings() {
+function rehydrate() {
   if (!(chrome.storage && chrome.storage.local)) { settingsHydrated = true; return; }
   hydrating = new Promise((resolve) => {
-    chrome.storage.local.get(BG_STORE_KEY, (res) => {
+    chrome.storage.local.get([BG_STORE_KEY, TRACK_KEY], (res) => {
       // If the popup already pushed fresh settings while this read was in flight, those
       // are authoritative — don't clobber them with the older stored copy.
       if (!settingsHydrated) applyStoredSettings(res && res[BG_STORE_KEY]);
       settingsHydrated = true;
+      applyStoredTrack(res && res[TRACK_KEY]);
       hydrating = null;
       resolve();
     });
   });
 }
-rehydrateSettings();
+rehydrate();
 
 // Arm/disarm the sleep timer. min: 0 = off, -1 = end of current surah, >0 = minutes.
 function applySleep(min) {
   sleepEndOfSurah = (min === -1);
+  snapshot.sleepMin = min;
   if (chrome.alarms) chrome.alarms.clear(SLEEP_ALARM);
   if (min > 0 && chrome.alarms) {
     chrome.alarms.create(SLEEP_ALARM, { delayInMinutes: min });
   }
   persistSettings();
 }
-// When the minute-based sleep alarm fires: pause playback and clear the popup's
-// persisted sleepMin so the UI shows "off" the next time it opens (the popup's own
-// setTimeout used to do this; now the background owns the timer).
-const POPUP_STORE_KEY = 'quranExtState';
-function clearPopupSleepMin() {
-  if (!(chrome.storage && chrome.storage.local)) return;
-  chrome.storage.local.get(POPUP_STORE_KEY, (res) => {
-    const s = res && res[POPUP_STORE_KEY];
-    if (s && s.sleepMin) { s.sleepMin = 0; chrome.storage.local.set({ [POPUP_STORE_KEY]: s }); }
-  });
-}
+// When the minute-based sleep alarm fires: pause playback and clear the timer, then
+// broadcast so an open popup's pill flips to "off" (and a closed one picks it up
+// from getState next time). Never spin up an audio document just to pause it.
 if (chrome.alarms && chrome.alarms.onAlarm) {
-  chrome.alarms.onAlarm.addListener((alarm) => {
+  chrome.alarms.onAlarm.addListener(async (alarm) => {
     if (alarm.name !== SLEEP_ALARM) return;
-    sendToOffscreen({ cmd: 'pause' });
-    clearPopupSleepMin();
+    if (hydrating) { try { await hydrating; } catch (_) {} }
+    sleepEndOfSurah = false;
+    snapshot.sleepMin = 0;
+    persistSettings();
+    if (await hasOffscreen()) sendToOffscreen({ cmd: 'pause' });
+    broadcast();
   });
 }
 
@@ -252,7 +330,7 @@ function trackListening(snap) {
   }
 }
 // Best-effort flush right before the worker is torn down.
-if (chrome.runtime.onSuspend) chrome.runtime.onSuspend.addListener(() => flushListen());
+if (chrome.runtime.onSuspend) chrome.runtime.onSuspend.addListener(() => { flushListen(); persistTrack(true); });
 
 // The order we actually walk: the shuffled permutation when shuffle is on (and we
 // have one), otherwise the natural surah order.
@@ -260,15 +338,11 @@ function currentOrder() {
   return settings.shuffle && playOrder && playOrder.length ? playOrder : surahList;
 }
 
-// Favorites-playlist mode. When the user hits "Play all" on the Favorites screen,
-// the popup sends an ordered list of {reciterId, surahNum} pairs. While a playlist
-// is active, auto-advance/next/prev walk this list (varying BOTH reciter and surah)
-// instead of the plain surah list. Cleared the moment the user starts any normal
-// single-recitation playback, so we fall back to the default surah-list behaviour.
-let playlist = null;       // [{reciterId, surahNum}] or null when not in playlist mode
-let playlistIndex = -1;    // current position within `playlist`
-function clearPlaylist() { playlist = null; playlistIndex = -1; }
+function clearPlaylist() { playlist = null; playlistIndex = -1; playlistErrorSkips = 0; }
 function playlistItemAt(i) { return playlist && playlist.length ? playlist[((i % playlist.length) + playlist.length) % playlist.length] : null; }
+function normalizePlaylist(list) {
+  return list.map((it) => ({ reciterId: it.reciterId, surahNum: String(it.surahNum), title: it.title, artist: it.artist }));
+}
 
 // A local upload's id is a string "u_..." (built-in reciter ids are numbers). A
 // lone upload has no surah list to walk, so surah-based next/prev/auto-advance
@@ -278,7 +352,6 @@ function isLocalId(reciterId) { return typeof reciterId === 'string' && reciterI
 // Stamp the snapshot with the latest source-change id. A command from the popup
 // carries its own id; an internally-triggered change (auto-advance, playlist) has
 // none, so we mint the next one past whatever we last saw.
-let reqCounter = 0;
 function nextReq(fromPopup) {
   reqCounter = Math.max(reqCounter, snapshot.reqId || 0);
   if (typeof fromPopup === 'number') reqCounter = Math.max(reqCounter, fromPopup);
@@ -297,14 +370,17 @@ function autoMeta(reciterId, surahNum) {
 }
 
 function startPlay(reciterId, surahNum, reqId, meta) {
+  sourceChangedSinceBoot = true;
   snapshot.reqId = nextReq(reqId);
   snapshot.reciterId = reciterId;
   snapshot.surahNum = String(surahNum);
   snapshot.status = 'loading';
   snapshot.elapsed = 0; snapshot.duration = 0; snapshot.curAyahKey = null;
   snapshot.isLive = false;
+  snapshot.hasTrack = true; snapshot.restored = false; snapshot.errorKind = null;
   trackMeta = meta || autoMeta(reciterId, surahNum);
   persistSettings();
+  persistTrack(true);
   sendToOffscreen({ cmd: 'play', reciterId: snapshot.reciterId, surahNum: snapshot.surahNum, meta: trackMeta });
   broadcast();
 }
@@ -313,28 +389,49 @@ function startPlay(reciterId, surahNum, reqId, meta) {
 // playlist, no surah list, no auto-advance — so we leave playlist mode and just
 // hand the offscreen the radio command.
 function startRadio(reqId, meta) {
+  sourceChangedSinceBoot = true;
   clearPlaylist();
   snapshot.reqId = nextReq(reqId);
   snapshot.status = 'loading';
   snapshot.elapsed = 0; snapshot.duration = 0; snapshot.curAyahKey = null;
   snapshot.isLive = true;
+  snapshot.hasTrack = true; snapshot.restored = false; snapshot.errorKind = null;
   // meta = the popup's localized station name; the offscreen falls back to its
   // own built-in station strings when this is null.
   trackMeta = meta || null;
   persistSettings();
+  persistTrack(true);
   sendToOffscreen({ cmd: 'radio', meta: trackMeta });
   broadcast();
 }
 
-// Step `dir` places (+1 next, -1 prev) through the active order. When shuffle is
-// on this walks the fixed shuffled permutation, so prev returns to the surah just
-// played and next continues forward through the same arrangement. Wraps around.
-function adjacentSurahNum(dir) {
+// What a fresh offscreen document should reload when a resume/seek finds it empty:
+// the current track at its last known position. Null before anything ever played,
+// so a stray command can never start audio out of nowhere.
+function currentSource() {
+  if (!snapshot.hasTrack) return null;
+  if (snapshot.isLive) return { isLive: true, meta: trackMeta };
+  return { reciterId: snapshot.reciterId, surahNum: snapshot.surahNum, elapsed: snapshot.elapsed || 0, duration: snapshot.duration || 0, meta: trackMeta };
+}
+
+// Step `dir` places (+1 next, -1 prev) through the active order from `base` (the
+// current track by default). When shuffle is on this walks the fixed shuffled
+// permutation, so prev returns to the surah just played and next continues forward
+// through the same arrangement. Wraps around, and steps over surahs this reciter
+// has no audio for (QuranCatalog) instead of stopping on a guaranteed error.
+function adjacentSurahNum(dir, base) {
+  const reciterId = base ? base.reciterId : snapshot.reciterId;
+  const cur = String(base ? base.surahNum : snapshot.surahNum);
   const order = currentOrder();
-  if (!order.length) return snapshot.surahNum;
-  const i = order.indexOf(String(snapshot.surahNum));
-  if (i < 0) return order[0];
-  return order[(i + dir + order.length) % order.length];
+  if (!order.length) return cur;
+  const n = order.length;
+  let i = order.indexOf(cur);
+  if (i < 0) { i = -1; dir = 1; }           // not in the order: start from its top
+  for (let step = 1; step <= n; step++) {
+    const cand = order[(((i + dir * step) % n) + n) % n];
+    if (surahAvailable(reciterId, cand)) return cand;
+  }
+  return cur;
 }
 // Auto-advance on track end is just a forward step through the active order.
 function nextSurahNum() { return adjacentSurahNum(1); }
@@ -378,9 +475,15 @@ function upNextMeta() {
 // Toolbar badge: a small mark on the extension icon while audio is actually
 // playing (▶ on the brand green; a red ● for the live radio), cleared when
 // paused/stopped — so playback state is visible without opening the popup.
-function updateBadge() {
+// broadcast() runs ~4×/s while playing, so only touch the browser when the badge
+// state actually changes (it used to cost three API calls per broadcast).
+let badgeKey = null;
+function updateBadge(force) {
   if (!(chrome.action && chrome.action.setBadgeText)) return;
   const playing = snapshot.playing && snapshot.status !== 'error';
+  const key = playing ? (snapshot.isLive ? 'live' : 'play') : 'off';
+  if (key === badgeKey && !force) return;
+  badgeKey = key;
   try {
     chrome.action.setBadgeText({ text: playing ? (snapshot.isLive ? '●' : '▶') : '' });
     if (playing) {
@@ -392,29 +495,22 @@ function updateBadge() {
 // The badge text persists across browser restarts, but playback doesn't —
 // refresh it from the (fresh, not-playing) snapshot so a stale ▶ never survives
 // a relaunch or an update.
-if (chrome.runtime.onStartup) chrome.runtime.onStartup.addListener(updateBadge);
-if (chrome.runtime.onInstalled) chrome.runtime.onInstalled.addListener(updateBadge);
+if (chrome.runtime.onStartup) chrome.runtime.onStartup.addListener(() => updateBadge(true));
+if (chrome.runtime.onInstalled) chrome.runtime.onInstalled.addListener(() => updateBadge(true));
 
 function handleEnded() {
-  // If the track ended before settings were restored (a cold-started worker woken by
-  // this very 'ended' event, with the popup closed), our repeat/shuffle/autoplay are
-  // still defaults. Read storage first so auto-advance honours the user's choices,
-  // then re-run the decision. (Live mode never auto-advances, so skip the wait there.)
-  if (!settingsHydrated && !snapshot.isLive && chrome.storage && chrome.storage.local) {
-    chrome.storage.local.get(BG_STORE_KEY, (res) => {
-      if (!settingsHydrated) applyStoredSettings(res && res[BG_STORE_KEY]);
-      settingsHydrated = true;
-      handleEnded();
-    });
-    return;
-  }
+  // If the track ended before the stored settings were read (a cold-started worker
+  // woken by this very 'ended' event, with the popup closed), our repeat/shuffle/
+  // autoplay are still defaults — wait for the rehydrate, then re-run the decision.
+  if (hydrating && !snapshot.isLive) { hydrating.then(handleEnded); return; }
   // A live stream has no natural end; if it drops, just stop rather than jumping
   // into surah auto-advance.
   if (snapshot.isLive) { snapshot.playing = false; broadcast(); return; }
   // "Sleep at end of surah": the current track just finished, so stop here rather
   // than auto-advancing. Repeat-one would loop forever, so it's overridden too.
+  // The timer is spent — clear it so the popup's pill flips back to "off".
   if (sleepEndOfSurah) {
-    sleepEndOfSurah = false; persistSettings();
+    sleepEndOfSurah = false; snapshot.sleepMin = 0; persistSettings();
     snapshot.playing = false; broadcast(); return;
   }
   if (settings.repeat === 'one') { sendToOffscreen({ cmd: 'restart' }); return; }
@@ -468,52 +564,58 @@ function broadcast() {
   chrome.runtime.sendMessage({ channel: 'playback', snapshot }).catch(() => {});
 }
 
-chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-  if (!msg || msg.to !== 'bg') return false;
+// Absorb the settings/order any popup command may carry, then mirror to storage
+// so a later cold-started worker still knows shuffle/repeat and the play order.
+function ingestSettings(m) {
+  if (m.settings) settings = { ...settings, ...m.settings };
+  if (Array.isArray(m.surahList) && m.surahList.length) surahList = m.surahList.map(String);
+  if (m.surahNames && typeof m.surahNames === 'object') surahNames = m.surahNames;
+  if ('playOrder' in m) playOrder = Array.isArray(m.playOrder) && m.playOrder.length ? m.playOrder.map(String) : null;
+  // Popup-pushed settings are the freshest source of truth — mark hydrated so a
+  // still-pending rehydrate read won't overwrite them with an older stored copy.
+  settingsHydrated = true;
+  persistSettings();
+}
 
-  // Events coming back from the offscreen audio element.
-  if (msg.evt) {
-    trackListening(msg.snapshot);   // sum listened time for the streak log
-    if (msg.evt === 'ended') { handleEnded(); return false; }
-    snapshot = { ...snapshot, ...msg.snapshot };
-    broadcast();
-    return false;
+// Events coming back from the offscreen audio element.
+function handleEvent(msg) {
+  audioReportedSinceBoot = true;
+  trackListening(msg.snapshot);   // sum listened time for the streak log
+  if (msg.evt === 'ended') { snapshot.elapsed = snapshot.duration || snapshot.elapsed; persistTrack(true); handleEnded(); return; }
+  if (msg.evt === 'play') playlistErrorSkips = 0;   // a source loaded fine — reset the skip budget
+  // A broken playlist entry (deleted upload, missing file) shouldn't strand the
+  // whole session: skip to the next entry, bounded so an all-broken playlist can't
+  // spin forever. Non-playlist errors surface to the UI as before.
+  if (msg.evt === 'error' && playlist && playlist.length > 1 && playlistErrorSkips < playlist.length - 1) {
+    playlistErrorSkips += 1;
+    advancePlaylist(1);
+    return;
   }
+  snapshot = { ...snapshot, ...msg.snapshot, restored: false };
+  // Remember the position for resume: throttled while playing, immediately on a
+  // pause/stop/error so quitting right after pausing still keeps the spot.
+  persistTrack(msg.evt === 'pause' || msg.evt === 'error' || msg.evt === 'stop');
+  broadcast();
+}
 
-  // Absorb the settings/order any popup command may carry, then mirror to storage
-  // so a later cold-started worker still knows shuffle/repeat and the play order.
-  function ingestSettings(m) {
-    if (m.settings) settings = { ...settings, ...m.settings };
-    if (Array.isArray(m.surahList) && m.surahList.length) surahList = m.surahList.map(String);
-    if (m.surahNames && typeof m.surahNames === 'object') surahNames = m.surahNames;
-    if ('playOrder' in m) playOrder = Array.isArray(m.playOrder) && m.playOrder.length ? m.playOrder.map(String) : null;
-    // Popup-pushed settings are the freshest source of truth — mark hydrated so a
-    // still-pending rehydrate read won't overwrite them with an older stored copy.
-    settingsHydrated = true;
-    persistSettings();
-  }
-
-  // Commands from the popup.
+function handleCommand(msg, sendResponse) {
   switch (msg.cmd) {
     case 'getState':
-      // On a cold-started worker the stored volume may still be loading — answer
-      // after the rehydrate so the popup never boots showing the default volume.
-      if (hydrating) { hydrating.then(() => { snapshot.upNext = upNextMeta(); sendResponse(snapshot); }); return true; }
       snapshot.upNext = upNextMeta();
       sendResponse(snapshot);
-      return true;
+      return;
     case 'settings':
       ingestSettings(msg);
       broadcast();   // repeat/shuffle/autoplay change what's "up next" — refresh the chip
-      return false;
+      return;
     case 'setSleep':
       applySleep(typeof msg.sleepMin === 'number' ? msg.sleepMin : 0);
       broadcast();   // "end of surah" suppresses the "up next" chip
-      return false;
+      return;
     case 'setVolume':
       setVolume(typeof msg.value === 'number' ? msg.value : 1);
-      return false;
-    case 'getListenLog': {
+      return;
+    case 'getListenLog':
       // Merged view: persisted day counts + the not-yet-flushed remainder, so the
       // popup's "today" progress is current to the second.
       hydrateListenLog().then(() => {
@@ -521,46 +623,102 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         Object.keys(listenUnsaved).forEach((k) => { days[k] = (days[k] || 0) + listenUnsaved[k] / 1000; });
         sendResponse({ days });
       });
-      return true;
-    }
+      return;
     case 'play':
       ingestSettings(msg);
       clearPlaylist(); // a normal single recitation leaves playlist mode
       startPlay(msg.reciterId, msg.surahNum, msg.reqId, msg.meta);
-      return false;
+      return;
     case 'radio':
       startRadio(msg.reqId, msg.meta);
-      return false;
+      return;
     case 'playPlaylist':
       ingestSettings(msg);
       if (Array.isArray(msg.playlist) && msg.playlist.length) {
-        playlist = msg.playlist.map((it) => ({ reciterId: it.reciterId, surahNum: String(it.surahNum), title: it.title, artist: it.artist }));
+        playlist = normalizePlaylist(msg.playlist);
+        playlistErrorSkips = 0;
         playlistIndex = Math.min(Math.max(0, msg.index || 0), playlist.length - 1);
         const it = playlist[playlistIndex];
         startPlay(it.reciterId, it.surahNum, msg.reqId, it.title ? { title: it.title, artist: it.artist || '' } : undefined);
       }
-      return false;
+      return;
+    case 'adoptPlaylist':
+      // "Play all" on a list whose entry is ALREADY the playing track: enter
+      // playlist mode at that entry without restarting the audio, so the list
+      // (not the next surah) continues when this track ends.
+      ingestSettings(msg);
+      if (Array.isArray(msg.playlist) && msg.playlist.length) {
+        playlist = normalizePlaylist(msg.playlist);
+        playlistErrorSkips = 0;
+        playlistIndex = Math.min(Math.max(0, msg.index || 0), playlist.length - 1);
+        persistTrack(true);
+        broadcast();
+      }
+      return;
+    case 'dropUpload': {
+      // An upload was deleted: purge it from the active playlist, and if it is the
+      // current source, unload it completely (not just pause — a paused element
+      // would happily resume the deleted recording).
+      const id = msg.uploadId;
+      if (playlist) {
+        const keep = [];
+        let newIndex = -1;
+        playlist.forEach((it, i) => {
+          if (it.reciterId === id) return;
+          if (i <= playlistIndex) newIndex = keep.length;   // last survivor at/before the cursor
+          keep.push(it);
+        });
+        if (keep.length) { playlist = keep; playlistIndex = newIndex; } else clearPlaylist();
+      }
+      if (snapshot.reciterId === id) {
+        clearPlaylist();
+        snapshot.status = 'idle'; snapshot.playing = false;
+        snapshot.elapsed = 0; snapshot.duration = 0; snapshot.curAyahKey = null;
+        snapshot.hasTrack = false; snapshot.restored = false;
+        sourceChangedSinceBoot = true;
+        hasOffscreen().then((yes) => { if (yes) sendToOffscreen({ cmd: 'stop' }); });
+      }
+      persistTrack(true);
+      broadcast();
+      return;
+    }
     case 'nextSurah':
+    case 'prevSurah': {
+      // The popup sends the reciter/surah it is SHOWING, so a step is always taken
+      // from what the user sees (a restarted worker's defaults never leak in). The
+      // OS media widget sends none — then the background's own track is the base.
+      const dir = msg.cmd === 'nextSurah' ? 1 : -1;
+      const fromPopup = msg.reciterId != null && msg.surahNum != null;
       // The live radio has no next/previous — and stepping would silently swap the
       // stream for whatever recitation was active before it. Ignore.
-      if (snapshot.isLive) return false;
+      if (!fromPopup && snapshot.isLive) return;
+      const base = fromPopup ? { reciterId: msg.reciterId, surahNum: String(msg.surahNum) } : { reciterId: snapshot.reciterId, surahNum: snapshot.surahNum };
       // Lone local upload (not in a playlist): no surah list to move through — ignore.
-      if (isLocalId(snapshot.reciterId) && (!playlist || !playlist.length)) return false;
-      if (!advancePlaylist(1)) startPlay(snapshot.reciterId, adjacentSurahNum(1), msg.reqId);
-      return false;
-    case 'prevSurah':
-      if (snapshot.isLive) return false;
-      if (isLocalId(snapshot.reciterId) && (!playlist || !playlist.length)) return false;
-      if (!advancePlaylist(-1)) startPlay(snapshot.reciterId, adjacentSurahNum(-1), msg.reqId);
-      return false;
+      if (isLocalId(base.reciterId) && (!playlist || !playlist.length)) return;
+      if (!advancePlaylist(dir)) startPlay(base.reciterId, adjacentSurahNum(dir, base), msg.reqId);
+      return;
+    }
     case 'toggle':
     case 'pause':
     case 'resume':
     case 'skip':
     case 'seek':
-      sendToOffscreen(msg);
-      return false;
+      // Attach the current track so a fresh offscreen doc (the old one was closed
+      // after 30 s of silence) can reload it at the saved spot instead of no-op'ing.
+      sendToOffscreen({ ...msg, source: currentSource() });
+      return;
     default:
-      return false;
+      return;
   }
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || msg.to !== 'bg') return false;
+  if (msg.evt) { handleEvent(msg); return false; }
+  // Commands wait for the cold-start rehydrate, so they act on the user's real
+  // settings and track rather than the defaults above.
+  const async = msg.cmd === 'getState' || msg.cmd === 'getListenLog';
+  if (hydrating) { hydrating.then(() => handleCommand(msg, sendResponse)); return async; }
+  handleCommand(msg, sendResponse);
+  return async;
 });
