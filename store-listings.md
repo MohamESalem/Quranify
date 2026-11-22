@@ -6,7 +6,7 @@ Paste each **Detailed description** below into the Developer Dashboard (Store li
 
 Notes:
 - About 73% of users browse in English, including most users in Egypt, so the English listing matters most. French is second (13%).
-- Reciter names match the app's own spelling in each language.
+- Do NOT list reciter names in the description: the Web Store rejected a long name list as keyword spam (Nov 2026).
 - Screenshots: `store-assets/en-*.png` (English listing) and `store-assets/ar-*.png` (Arabic listing), 1280×800, rendered from the real 2.5.0 UI. Small promo tile: `store-assets/promo-tile-440x280.png`. Urdu and French can reuse the English set.
 
 ---
@@ -18,9 +18,9 @@ Quranify turns your browser into a complete Quran audio player. Choose from more
 
 WHAT'S INSIDE
 
-• 70+ reciters: the imams of Makkah and Madinah (Abdur-Rahman as-Sudais, Sa'ud ash-Shuraym, Maher al-Mu'aiqly, Yasser ad-Dussary, Bandar Baleela), the great Egyptian reciters (AbdulBaset AbdulSamad, Mahmoud Khalil Al-Husary, Mohamed Siddiq al-Minshawi, Mohammad al-Tablawi), Mishary Rashid Alafasy, Abu Bakr al-Shatri, Sa'ad al-Ghamadi, Ahmed ibn Ali al-Ajamy, Nasser al-Qatami and many more
+• 70+ reciters, from the imams of Makkah and Madinah to the classic Egyptian masters and popular modern voices
 • 37 Taraweeh recordings from the Grand Mosque in Makkah (1424–1442 AH) and the Prophet's Mosque in Madinah (1419–1442 AH)
-• Recitations with English or Urdu translation, Al-Husary's teaching recitation, and other readings: Warsh, Qaloon, Ad-Doori, As-Soosi and Shu'ba
+• Recitations with English or Urdu translation, a teaching recitation, and other readings such as Warsh and Qaloon
 • Live Quran radio: the Holy Quran Radio broadcast from Cairo
 • Background playback that keeps going after you close the popup, and resumes exactly where you paused
 • Verse card with English, Urdu or French translation; the current verse is highlighted for reciters with timing data
@@ -45,9 +45,9 @@ Quranify يحوّل متصفحك إلى مشغّل متكامل للقرآن ا�
 
 ماذا ستجد
 
-• أكثر من ٧٠ قارئًا: أئمة الحرمين الشريفين (عبد الرحمن السديس، سعود الشريم، ماهر المعيقلي، ياسر الدوسري، بندر بليلة)، وكبار القرّاء المصريين (عبد الباسط عبد الصمد، محمود خليل الحصري، محمد صديق المنشاوي، محمد الطبلاوي)، ومشاري راشد العفاسي، وأبو بكر الشاطري، وسعد الغامدي، وأحمد بن علي العجمي، وناصر القطامي، وغيرهم كثير
+• أكثر من ٧٠ قارئًا، من أئمة الحرمين الشريفين إلى كبار القرّاء المصريين وأصوات معاصرة محبوبة
 • ٣٧ تسجيلًا لصلاة التراويح من المسجد الحرام (١٤٢٤–١٤٤٢هـ) والمسجد النبوي (١٤١٩–١٤٤٢هـ)
-• تلاوات مصحوبة بالترجمة الإنجليزية أو الأردية، والمصحف المعلّم للشيخ الحصري، وروايات أخرى: ورش، وقالون، والدوري، والسوسي، وشعبة
+• تلاوات مصحوبة بالترجمة الإنجليزية أو الأردية، وتلاوة تعليمية، وروايات أخرى مثل ورش وقالون
 • إذاعة القرآن الكريم من القاهرة، بثّ مباشر متواصل
 • تشغيل في الخلفية يستمر بعد إغلاق النافذة، ويستأنف من حيث توقفت بالضبط
 • بطاقة الآية مع الترجمة الإنجليزية أو الأردية أو الفرنسية، مع تمييز الآية الحالية للقرّاء الذين تتوفر لهم بيانات التوقيت
@@ -72,9 +72,9 @@ Quranify آپ کے براؤزر کو قرآنِ کریم کے مکمل آڈیو 
 
 اس میں کیا ہے
 
-• 70 سے زائد قاری: حرمین شریفین کے ائمہ (عبدالرحمٰن السدیس، سعود الشریم، ماہر المعیقلی، یاسر الدوسری، بندر بلیلہ)، مصر کے عظیم قاری (عبدالباسط عبدالصمد، محمود خلیل الحصری، محمد صدیق المنشاوی، محمد الطبلاوی)، مشاری راشد العفاسی، ابو بکر الشاطری، سعد الغامدی، احمد بن علی العجمی، ناصر القطامی اور بہت سے دیگر
+• 70 سے زائد قاری، حرمین شریفین کے ائمہ سے لے کر مصر کے کلاسیکی قاریوں اور مقبول جدید آوازوں تک
 • مسجد الحرام (1424–1442ھ) اور مسجد نبوی (1419–1442ھ) کی نمازِ تراویح کی 37 ریکارڈنگز
-• انگریزی یا اردو ترجمے کے ساتھ تلاوتیں، شیخ الحصری کی تعلیمی تلاوت، اور دیگر روایات: ورش، قالون، دوری، سوسی اور شعبہ
+• انگریزی یا اردو ترجمے کے ساتھ تلاوتیں، تعلیمی تلاوت، اور دیگر روایات جیسے ورش اور قالون
 • براہِ راست قرآن ریڈیو: قاہرہ سے قرآنِ کریم ریڈیو کی نشریات
 • پس منظر میں پلے بیک جو پاپ اپ بند کرنے کے بعد بھی جاری رہتا ہے، اور وہیں سے دوبارہ شروع ہوتا ہے جہاں آپ نے روکا تھا
 • آیت کارڈ انگریزی، اردو یا فرانسیسی ترجمے کے ساتھ؛ جن قاریوں کا ٹائمنگ ڈیٹا موجود ہے ان کے لیے موجودہ آیت نمایاں ہوتی ہے
@@ -99,9 +99,9 @@ Quranify transforme votre navigateur en lecteur audio complet du Coran. Choisiss
 
 AU PROGRAMME
 
-• Plus de 70 récitateurs : les imams de La Mecque et de Médine (Abdur-Rahman as-Soudais, Saoud ach-Chouraym, Maher al-Mu'aiqly, Yasser ad-Doussary, Bandar Baleela), les grands récitateurs égyptiens (AbdelBasset AbdelSamad, Mahmoud Khalil al-Houssary, Mohamed Siddiq al-Minchawi, Mohammad al-Tablawi), Mishary Rashid Alafasy, Abou Bakr al-Chatri, Saad al-Ghamidi, Ahmed ibn Ali al-Ajami, Nasser al-Qatami et bien d’autres
+• Plus de 70 récitateurs, des imams de La Mecque et de Médine aux grands maîtres égyptiens et aux voix modernes appréciées
 • 37 enregistrements des prières de tarawih de la Grande Mosquée de La Mecque (1424–1442 H) et de la Mosquée du Prophète à Médine (1419–1442 H)
-• Des récitations avec traduction anglaise ou ourdoue, la récitation pédagogique d’al-Houssary, et d’autres lectures : Warch, Qaloun, ad-Douri, as-Soussi et Chou'ba
+• Des récitations avec traduction anglaise ou ourdoue, une récitation pédagogique, et d’autres lectures comme Warch et Qaloun
 • La radio du Coran en direct : la radio du Saint Coran du Caire
 • Lecture en arrière-plan qui continue après la fermeture de la fenêtre et reprend exactement là où vous vous êtes arrêté
 • Carte du verset avec traduction anglaise, ourdoue ou française ; le verset en cours est surligné pour les récitateurs disposant du minutage
