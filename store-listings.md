@@ -7,7 +7,7 @@ Paste each **Detailed description** below into the Developer Dashboard (Store li
 Notes:
 - About 73% of users browse in English, including most users in Egypt, so the English listing matters most. French is second (13%).
 - Reciter names match the app's own spelling in each language.
-- Screenshots can be shared across languages, but localized screenshots (the Arabic UI for the Arabic listing, and so on) convert better.
+- Screenshots: `store-assets/en-*.png` (English listing) and `store-assets/ar-*.png` (Arabic listing), 1280×800, rendered from the real 2.5.0 UI. Small promo tile: `store-assets/promo-tile-440x280.png`. Urdu and French can reuse the English set.
 
 ---
 
