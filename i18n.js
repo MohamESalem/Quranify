@@ -87,6 +87,7 @@ const I18N = {
     // Up-next chip + undo toasts
     upNext: (n) => 'Next: ' + n, undo: 'Undo',
     nowPlaying: 'Now playing', fromPlaylist: 'Playing from playlist', surahOf: (n, total) => 'Surah ' + n + ' of ' + total,
+    continueListening: 'Continue listening', minLeft: (n) => n + ' min left',
     browseReciters: 'Browse reciters', moreActions: 'More actions',
     // Rate-us card (home)
     rateTitle: 'Enjoying Quranify?', rateSub: 'A rating on the store helps others find it', rateBtn: 'Rate', rateHide: 'Hide',
@@ -211,6 +212,7 @@ const I18N = {
     // شريحة «التالي» وتنبيه التراجع
     upNext: (n) => 'التالي: ' + n, undo: 'تراجع',
     nowPlaying: 'قيد التشغيل', fromPlaylist: 'يُشغَّل من قائمة', surahOf: (n, total) => 'السورة ' + n + ' من ' + total,
+    continueListening: 'متابعة الاستماع', minLeft: (n) => 'متبقٍّ ' + n + ' د',
     browseReciters: 'تصفّح القرّاء', moreActions: 'المزيد',
     // بطاقة التقييم (الرئيسية)
     rateTitle: 'هل يعجبك التطبيق؟', rateSub: 'تقييمك في المتجر يساعد الآخرين في الوصول إليه', rateBtn: 'قيّم', rateHide: 'إخفاء',
@@ -335,6 +337,7 @@ const I18N = {
     // «اگلا» چپ اور واپس کریں ٹوسٹ
     upNext: (n) => 'اگلا: ' + n, undo: 'واپس کریں',
     nowPlaying: 'اب چل رہا ہے', fromPlaylist: 'پلے لسٹ سے', surahOf: (n, total) => 'سورت ' + n + ' از ' + total,
+    continueListening: 'سننا جاری رکھیں', minLeft: (n) => n + ' منٹ باقی',
     browseReciters: 'قراء دیکھیں', moreActions: 'مزید',
     // درجہ بندی کارڈ (ہوم)
     rateTitle: 'کیا آپ کو یہ ایکسٹینشن پسند ہے؟', rateSub: 'اسٹور پر آپ کی درجہ بندی دوسروں کو اسے ڈھونڈنے میں مدد دیتی ہے', rateBtn: 'درجہ بندی کریں', rateHide: 'چھپائیں',
@@ -459,6 +462,7 @@ const I18N = {
     // Puce « À suivre » et annulation
     upNext: (n) => 'À suivre : ' + n, undo: 'Annuler',
     nowPlaying: 'En cours de lecture', fromPlaylist: 'Lecture depuis la playlist', surahOf: (n, total) => 'Sourate ' + n + ' sur ' + total,
+    continueListening: 'Reprendre l’écoute', minLeft: (n) => n + ' min restantes',
     browseReciters: 'Parcourir les récitateurs', moreActions: 'Plus d’actions',
     // Carte de notation (accueil)
     rateTitle: 'Quranify vous plaît ?', rateSub: 'Une note sur la boutique aide les autres à le découvrir', rateBtn: 'Noter', rateHide: 'Masquer',

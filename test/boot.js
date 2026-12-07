@@ -155,7 +155,7 @@ process.on('unhandledRejection', (e) => { failures++; console.error('FAIL  unhan
 
   // Home heading keeps its styled label (the row also holds the ornament).
   p.js("state.hasPlayed=true; go('home'); patchHomeLastPlayed();");
-  check('"Last played" ref is the styled label, not the ornamented row', /text-transform:uppercase/.test(p.js('refs.homeHeading.style.cssText')));
+  check('home heading ref is the label itself (patchable in place)', /font-size:13.5px/.test(p.js('refs.homeHeading.style.cssText')) && p.js('refs.homeHeading.textContent') === p.js('L().continueListening'));
 
   // Mini/home play buttons don't churn their icon on every snapshot.
   p.js("go('browse'); state.playing=true; state.status='ready'; renderMiniBtn();");
@@ -278,7 +278,7 @@ process.on('unhandledRejection', (e) => { failures++; console.error('FAIL  unhan
   // Home: what you were listening to comes first.
   p.js("state.appLang='English'; state.isLive=false; state.lastRadio=false; state.hasPlayed=true; go('home');");
   const scrollKids = p.js("[...appRoot().children[0].children].find((n) => /overflow-y:auto/.test(n.style.cssText)).children");
-  check('home leads with the Last played card', scrollKids[0].children[0] === p.js('refs.homeHeading') && p.js('refs.homeHeading.textContent') === p.js('L().lastPlayed'));
+  check('home leads with the Continue listening card', scrollKids[0].children[0] === p.js('refs.homeHeading') && p.js('refs.homeHeading.textContent') === p.js('L().continueListening'));
   check('…with the shortcuts as one compact row after it', scrollKids.findIndex((n) => n.children && n.children.length === 2 && /gap:10px/.test(n.style.cssText)) > 1);
 
   // Player header: "Now playing" + where it plays from.
@@ -307,6 +307,18 @@ process.on('unhandledRejection', (e) => { failures++; console.error('FAIL  unhan
   p.js("state.uploads=[]; go('telawat');");
   let addCta = false; walk(p.js('appRoot()'), (n) => { if (n.textContent === p.js('L().addTelawa')) addCta = true; });
   check('empty My Telawat carries the add action in its empty state', addCta);
+
+  // Calm redesign: surah calligraphy as artwork, neutral play buttons, floating tab bar.
+  p.js("state.theme='dark'; state.isLive=false; state.lastRadio=false; state.reciterId=7; state.surahNum='18'; state.hasPlayed=true; go('home');");
+  check('home card shows the surah calligraphy as artwork', p.js('refs.homeAvatar._name && refs.homeAvatar._name.textContent') === 'الكهف');
+  p.js("go('player');");
+  check('player artwork is the surah calligraphy', p.js('refs.playerAvatar._name && refs.playerAvatar._name.textContent') === 'الكهف');
+  check('player play button is neutral (text colour), not the accent', /background: ?#eef1ef|background:#eef1ef/i.test(p.js('refs.playBtn.style.cssText')) || p.js('refs.playBtn.style.background') === p.js('T().text'));
+  p.js("applySnapshot({ reqId: 99999, status: 'ready', playing: true, reciterId: 7, surahNum: '19', isLive: false });");
+  check('artwork re-letters in place when the surah changes', p.js('refs.playerAvatar._name.textContent') === p.js("chapterByNum('19').arabic"));
+  p.js("go('browse');");
+  let floating = false; walk(p.js('appRoot()'), (n) => { if (n.classList && n.classList.contains('qfooternav') && /padding:6px 12px 12px/.test(n.style.cssText)) floating = true; });
+  check('tab bar floats inset from the edges', floating);
 
   // Verse translations + footnotes.
   const vl = p.js('VERSE_LANGS.map((l) => l.name)');
