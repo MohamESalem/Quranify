@@ -255,6 +255,12 @@ process.on('unhandledRejection', (e) => { failures++; console.error('FAIL  unhan
   p.js("state.lastRadio=true; go('home');");
   check('…and so does the Last played card when radio was last', p.js('refs.radioAllLink && refs.radioAllLink.children[0].textContent') === p.js('L().allStations'));
   p.js("state.lastRadio=false;");
+  // NEW badge on the radio entries until the stations list is opened once.
+  const hasBadge = (node) => { let f = false; walk(node, (n) => { if (n.textContent === p.js('L().radioBadge')) f = true; }); return f; };
+  p.js("state.stationsSeen=false; go('home');");
+  check('NEW badge on the Live radio tile and the All stations link', hasBadge(p.js('homeQuickActions()')) && hasBadge(p.js('refs.radioAllLink')));
+  p.js("go('radio'); go('home');");
+  check('…gone once the stations list has been opened', p.js('state.stationsSeen') === true && !hasBadge(p.js('homeQuickActions()')) && !hasBadge(p.js('refs.radioAllLink')));
   p.js("state.stationId='cairo'; applySnapshot({ reqId: 9000, status: 'ready', playing: true, isLive: true, stationId: 'tafsir', reciterId: 7, surahNum: '1' });");
   check('a snapshot from another station updates the popup', p.js('state.stationId') === 'tafsir');
 

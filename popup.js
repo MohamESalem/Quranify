@@ -583,7 +583,7 @@ const chapterByNum = (num) => chapters.find((c) => c.num === String(num));
 /* ----------------------------------------------------------------------------
  * Persistence
  * -------------------------------------------------------------------------- */
-const PERSIST_KEYS = ['theme', 'accent', 'autoplay', 'showTranslation', 'verseLang', 'appLang', 'repeat', 'shuffle', 'playOrder', 'sleepMin', 'reciterId', 'surahNum', 'favorites', 'playlists', 'hasPlayed', 'lastRadio', 'recentReciters', 'recentSurahs', 'streakCelebrated', 'kahfDismissedOn', 'rateDone', 'rateSnoozedUntil', 'rateDismissCount', 'stationId', 'lastSyncApplied'];
+const PERSIST_KEYS = ['theme', 'accent', 'autoplay', 'showTranslation', 'verseLang', 'appLang', 'repeat', 'shuffle', 'playOrder', 'sleepMin', 'reciterId', 'surahNum', 'favorites', 'playlists', 'hasPlayed', 'lastRadio', 'recentReciters', 'recentSurahs', 'streakCelebrated', 'kahfDismissedOn', 'rateDone', 'rateSnoozedUntil', 'rateDismissCount', 'stationId', 'lastSyncApplied', 'stationsSeen'];
 const STORE_KEY = 'quranExtState';
 const hasChromeStore = typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local;
 function loadPersisted() {
@@ -840,6 +840,9 @@ const state = {
   // The live radio station last chosen (catalog.js STATIONS id). Persisted, so
   // the radio card and the next radio start pick up the user's station.
   stationId: 'cairo',
+  // True once the stations list has been opened — until then the home radio
+  // entries carry a NEW badge so the new stations get noticed. Persisted.
+  stationsSeen: false,
   // syncedAt of the newest chrome.storage.sync mirror this machine has applied
   // or written (see the Cross-device sync section). 0 = never synced here.
   lastSyncApplied: 0,
@@ -2226,7 +2229,9 @@ function radioCardNode(opts) {
   // "All stations": the card itself plays the last station, so without this the
   // most visible radio entry on home never led to the other stations.
   const all = el('div', `position:relative;display:flex;align-items:center;gap:6px;margin-top:${pad - 2}px;padding-top:${pad - 4}px;border-top:1px solid ${c.line2};font-size:12.5px;font-weight:600;color:${c.accentText};cursor:pointer;`, { onClick: () => go('radio') });
-  all.appendChild(el('span', 'flex:1;min-width:0;', { text: t.allStations }));
+  all.appendChild(el('span', 'flex:none;', { text: t.allStations }));
+  if (!state.stationsSeen) all.appendChild(newBadge());
+  all.appendChild(el('span', 'flex:1;'));
   const chev = svg(ICON.back(!t.rtl)); chev.setAttribute('width', '16'); chev.setAttribute('height', '16');
   all.appendChild(chev);
   card.appendChild(all);
@@ -2240,6 +2245,7 @@ function radioCardNode(opts) {
 const STATION_GROUPS = [['stations', 'radioGroupStations'], ['reciters', 'radioGroupReciters'], ['tafsir', 'radioGroupTafsir']];
 function radioScreen() {
   const t = L();
+  if (!state.stationsSeen) { state.stationsSeen = true; savePersisted(); }   // retires the NEW badges
   const root = el('div', 'display:flex;flex-direction:column;min-height:0;height:100%;');
   root.appendChild(headerSimple(t.radioSection, () => go('home')));
   const scroll = el('div', 'flex:1;overflow-y:auto;padding:4px 18px 12px;'); scroll.className = 'qscroll qfademask qstagger';
@@ -2276,6 +2282,12 @@ function stationRowNode(st) {
   return row;
 }
 
+// A small red NEW / جديد pill, for the radio entries until the stations list has
+// been opened once (state.stationsSeen).
+function newBadge() {
+  return el('span', 'flex:none;padding:2px 7px;border-radius:10px;background:#e0483b;color:#fff;font-size:10.5px;font-weight:800;letter-spacing:0.4px;line-height:1.45;', { text: L().radioBadge });
+}
+
 // A single quick-action tile: an icon chip over a label, on a soft card. `tint` is
 // an optional accent colour for the icon chip (defaults to the theme accent).
 function quickTile(icon, label, onClick, tint) {
@@ -2294,7 +2306,14 @@ function quickTile(icon, label, onClick, tint) {
 function homeQuickActions() {
   const t = L();
   const row = el('div', 'display:flex;gap:10px;');
-  row.appendChild(quickTile(ICON.radio(20), t.radioSection, () => go('radio'), '#c0473c'));
+  const radioTile = quickTile(ICON.radio(20), t.radioSection, () => go('radio'), '#c0473c');
+  if (!state.stationsSeen) {
+    radioTile.style.position = 'relative';
+    const b = newBadge();
+    b.style.cssText += 'position:absolute;top:9px;inset-inline-end:9px;';
+    radioTile.appendChild(b);
+  }
+  row.appendChild(radioTile);
   row.appendChild(quickTile(ICON.heart(20), t.favorites, () => go('favorites')));
   return row;
 }
