@@ -831,6 +831,9 @@ const state = {
   // What the background will play after the current track ({title} or null) —
   // mirrored from snapshots for the player's "Up next" chip. Transient.
   upNext: null,
+  // The list (FAVORITES_ID or a playlist id) the background is playing through,
+  // mirrored from snapshots for the player's "Playing from playlist" header.
+  listId: null,
   // The local day ('YYYY-MM-DD') on which the Friday Al-Kahf card was dismissed,
   // so a dismissal hides it for THAT Friday only and it returns the next week.
   kahfDismissedOn: '',
@@ -921,6 +924,8 @@ function applySnapshot(s) {
   // when it changes — including settings-only broadcasts (shuffle/repeat flips).
   const upNextChanged = ((s.upNext && s.upNext.title) || '') !== ((state.upNext && state.upNext.title) || '');
   state.upNext = s.upNext || null;
+  const listChanged = (s.listId || null) !== (state.listId || null);
+  state.listId = s.listId || null;
   const surahChanged = String(s.surahNum) !== state.surahNum;
   const reciterChanged = s.reciterId !== state.reciterId;
   const statusChanged = s.status !== state.status;
@@ -975,6 +980,7 @@ function applySnapshot(s) {
     if (statusChanged || surahChanged || reciterChanged) renderSeekEnabled();
     if (ayahChanged || surahChanged || reciterChanged || statusChanged) patchAyahCard();
     if (reciterChanged || surahChanged) patchPlayerHeader();
+    if (reciterChanged || surahChanged || listChanged) patchPlayerContext();
     if (upNextChanged) patchUpNext();
   } else if (state.screen === 'home') {
     patchHomeLastPlayed();
@@ -1153,6 +1159,7 @@ const ICON = {
   // Upload (cloud-free): an up-arrow into a tray — for "add your own recitation".
   upload: (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none"><path d="M12 16V4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M7 9l5-5 5 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`,
   // Trash — delete an uploaded recitation.
+  more: (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="currentColor"><circle cx="5.5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="18.5" cy="12" r="1.7"/></svg>`,
   trash: (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none"><path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M6 7l1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   // Pencil — rename an uploaded recitation.
   pencil: (w) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none"><path d="M4 20h4L18.5 9.5a2 2 0 0 0 0-2.83l-1.17-1.17a2 2 0 0 0-2.83 0L4 16v4z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M13.5 6.5l4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`,
@@ -1311,7 +1318,7 @@ function play({ reciterId, surahNum }) {
   // Starting a normal recitation leaves live-radio mode — without this the player
   // keeps rendering the LIVE layout (and feels like "nothing changed") when the
   // user picks a reciter straight from the live screen.
-  state.isLive = false; state.lastRadio = false;
+  state.isLive = false; state.lastRadio = false; state.listId = null;
   state.status = 'loading'; state.hasPlayed = true;
   savePersisted();
   sendSourceCmd('play', { reciterId: state.reciterId, surahNum: state.surahNum, meta: currentTrackMeta(), ...settingsPayload() });
@@ -1372,7 +1379,7 @@ function playRadio(stationId) {
   if (state.isLive && state.stationId === st.id && (state.playing || state.status === 'loading')) { go('player'); return; }
   state.stationId = st.id;
   state.elapsed = 0; state.duration = 0; state.curAyahKey = null; state.playing = true;
-  state.status = 'loading'; state.isLive = true; state.lastRadio = true; state.hasPlayed = true;
+  state.status = 'loading'; state.isLive = true; state.lastRadio = true; state.hasPlayed = true; state.listId = null;
   savePersisted();
   // Station name + "live broadcast" line for the OS media controls, in the app's
   // language — so the widget names WHICH station is live, not just "live".
@@ -1906,7 +1913,8 @@ function playPlaylist(id, startIndex) {
       && !state.isLive && state.status !== 'error' && (state.playing || state.status === 'ready' || state.duration)) {
     // Still enter playlist mode (without restarting this track), so the LIST — not
     // the next surah — continues when it ends.
-    sendCmd('adoptPlaylist', { playlist: list, index: startAt, ...settingsPayload() });
+    sendCmd('adoptPlaylist', { playlist: list, index: startAt, listId: id, ...settingsPayload() });
+    state.listId = id;
     if (!state.playing) sendCmd('resume');   // paused -> pick up where we left off
     state.hasPlayed = true;
     go('player');                            // already playing -> just open the player
@@ -1917,7 +1925,8 @@ function playPlaylist(id, startIndex) {
   state.isLive = false; state.lastRadio = false;
   state.status = 'loading'; state.hasPlayed = true;
   savePersisted();
-  sendSourceCmd('playPlaylist', { playlist: list, index: startAt, ...settingsPayload() });
+  state.listId = id;
+  sendSourceCmd('playPlaylist', { playlist: list, index: startAt, listId: id, ...settingsPayload() });
   ensureVerses();
   go('player');
 }
@@ -2118,7 +2127,8 @@ function buildScreen() {
 // `unavailable`: this reciter has no audio for the picker's surah (catalog.js) —
 // dimmed and inert like the surah picker's gap rows.
 function reciterRowNode(r, colorIdx, big, onTap, addEntry, unavailable) {
-  const c = T(), size = big ? 42 : 38, fs = big ? 14 : 13;
+  // One row style across every list: 40px lead, 14.5/600 title, 34px trailing zone.
+  const c = T(), size = 40, fs = 14;
   if (unavailable) addEntry = null;
   // In multi-select mode an addable row toggles selection on tap instead of playing.
   const selecting = state.selectMode && addEntry;
@@ -2128,7 +2138,7 @@ function reciterRowNode(r, colorIdx, big, onTap, addEntry, unavailable) {
   if (unavailable) row.setAttribute('aria-disabled', 'true');
   else row.classList.add('hoverable', 'qrow');
   row.appendChild(avatarArtNode(colorIdx, size, fs, reciterInitialsFor(r)));
-  row.appendChild(el('div', `flex:1;font-size:14.5px;font-weight:500;color:${c.text};`, { text: reciterLabel(r) }));
+  row.appendChild(el('div', `flex:1;min-width:0;font-size:14.5px;font-weight:600;color:${c.text};`, { text: reciterLabel(r) }));
   if (unavailable) { row.appendChild(el('div', `flex:none;font-size:11.5px;font-weight:600;color:${c.faint};`, { text: L().unavailableShort })); return row; }
   if (selecting) { row.appendChild(checkboxNode(selected)); return row; }
   // Addable rows (a concrete reciter+surah) get a small "+" before the play/chevron.
@@ -2146,7 +2156,7 @@ function reciterRowNode(r, colorIdx, big, onTap, addEntry, unavailable) {
 function addEntryButton(entry) {
   const c = T();
   const b = el('div', `width:34px;height:34px;border-radius:9px;display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer;color:${c.sub};`, { title: L().tipAddToPlaylist, onClick: (e) => { e.stopPropagation(); addToPlaylistSheet([entry]); } });
-  b.classList.add('hoverable'); b.appendChild(svg(ICON.addToPlaylist(20)));
+  b.classList.add('hoverable', 'qact'); b.appendChild(svg(ICON.addToPlaylist(20)));
   return b;
 }
 // Square checkbox used by multi-select rows.
@@ -2172,10 +2182,10 @@ function surahRowNode(ch, onPlay, addEntry, unavailable) {
   const row = el('div', `display:flex;align-items:center;gap:12px;padding:10px 12px;margin-bottom:4px;border-radius:13px;cursor:${unavailable ? 'default' : 'pointer'};background:${selected ? c.accentSoft : 'transparent'};${unavailable ? 'opacity:0.45;' : ''}`, { onClick: onTap });
   if (unavailable) row.setAttribute('aria-disabled', 'true');
   else row.classList.add('hoverable', 'qrow');
-  row.appendChild(surahMedallion(ch.num, 38));
+  row.appendChild(surahMedallion(ch.num, 40));
   const mid = el('div', 'flex:1;min-width:0;');
   mid.appendChild(el('div', `font-size:14.5px;font-weight:600;color:${c.text};`, { text: chapterName(ch) }));
-  mid.appendChild(el('div', `font-size:12.5px;color:${c.faint};margin-top:1px;`, { text: unavailable ? L().unavailableShort : L().ayahsLabel(ch.ayahs) }));
+  mid.appendChild(el('div', `font-size:12.5px;color:${c.sub};margin-top:1px;`, { text: unavailable ? L().unavailableShort : L().ayahsLabel(ch.ayahs) }));
   row.appendChild(mid);
   if (selecting) { row.appendChild(checkboxNode(selected)); return row; }
   // Right-side Arabic name is redundant when the title is already shown in Arabic.
@@ -2202,12 +2212,13 @@ function radioCardNode(opts) {
   // As the hero (last-played) card it carries the same corner ornament as the
   // recitation hero, tinted the radio's broadcast red.
   if (o.lastPlayed) card.appendChild(heroOrnament('#c0473c'));
-  const av = el('div', `width:44px;height:44px;border-radius:11px;background:#c0473c;display:flex;align-items:center;justify-content:center;color:#fff;flex:none;`); av.appendChild(svg(ICON.radio(22)));
+  const avS = o.lastPlayed ? 50 : 44;
+  const av = el('div', `width:${avS}px;height:${avS}px;border-radius:${o.lastPlayed ? 13 : 11}px;background:#c0473c;display:flex;align-items:center;justify-content:center;color:#fff;flex:none;`); av.appendChild(svg(ICON.radio(o.lastPlayed ? 24 : 22)));
   const mid = el('div', 'flex:1;min-width:0;');
   // Title line (the NEW badge was retired once the radio stopped being new —
   // the pulsing live dot below already marks it as special).
   const titleRow = el('div', 'display:flex;align-items:center;gap:8px;min-width:0;');
-  titleRow.appendChild(el('div', `font-size:13.5px;font-weight:600;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;`, { text: stationLabel() }));
+  titleRow.appendChild(el('div', `font-size:${o.lastPlayed ? 16 : 13.5}px;font-weight:${o.lastPlayed ? 700 : 600};color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;`, { text: stationLabel() }));
   mid.appendChild(titleRow);
   // Sub line: a pulsing red dot + "Live broadcast" (small).
   const subRow = el('div', 'display:flex;align-items:center;gap:6px;margin-top:3px;');
@@ -2268,14 +2279,14 @@ function stationRowNode(st) {
   let av;
   if (st.reciter != null && reciterExistsId(st.reciter)) {
     av = el('div', 'position:relative;flex:none;');
-    av.appendChild(avatarArtNode(reciterIndex(st.reciter), 38, 13, reciterInitialsFor(reciterById(st.reciter))));
+    av.appendChild(avatarArtNode(reciterIndex(st.reciter), 40, 14, reciterInitialsFor(reciterById(st.reciter))));
     av.appendChild(el('span', `position:absolute;bottom:-1px;inset-inline-end:-1px;width:11px;height:11px;border-radius:50%;background:#e0483b;border:2px solid ${c.bg};`));
   } else {
-    av = el('div', 'width:38px;height:38px;border-radius:11px;background:#c0473c;display:flex;align-items:center;justify-content:center;color:#fff;flex:none;');
-    av.appendChild(svg(ICON.radio(19)));
+    av = el('div', 'width:40px;height:40px;border-radius:11px;background:#c0473c;display:flex;align-items:center;justify-content:center;color:#fff;flex:none;');
+    av.appendChild(svg(ICON.radio(20)));
   }
   row.appendChild(av);
-  row.appendChild(el('div', `flex:1;min-width:0;font-size:14.5px;font-weight:500;color:${c.text};`, { text: stationLabel(st) }));
+  row.appendChild(el('div', `flex:1;min-width:0;font-size:14.5px;font-weight:600;color:${c.text};`, { text: stationLabel(st) }));
   const trail = el('div', `width:34px;height:34px;display:flex;align-items:center;justify-content:center;flex:none;color:${c.accent};`);
   trail.appendChild(onAir ? nowPlayingGlyph() : svg(ICON.playFill(15)));
   row.appendChild(trail);
@@ -2288,16 +2299,17 @@ function newBadge() {
   return el('span', 'flex:none;padding:2px 7px;border-radius:10px;background:#e0483b;color:#fff;font-size:10.5px;font-weight:800;letter-spacing:0.4px;line-height:1.45;', { text: L().radioBadge });
 }
 
-// A single quick-action tile: an icon chip over a label, on a soft card. `tint` is
-// an optional accent colour for the icon chip (defaults to the theme accent).
+// A single shortcut tile: icon chip + label side by side, on a soft card (one
+// compact row on home — the old tall tiles took a third of the first screen).
+// `tint` is an optional colour for the icon chip (defaults to the theme accent).
 function quickTile(icon, label, onClick, tint) {
   const c = T();
-  const tile = el('div', `flex:1;display:flex;flex-direction:column;align-items:center;gap:8px;padding:15px 8px 14px;border-radius:15px;background:${c.panel2};border:1px solid ${c.line2};box-shadow:${cardShadow(0.7)};cursor:pointer;`, { onClick });
+  const tile = el('div', `flex:1;min-width:0;display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:14px;background:${c.panel2};border:1px solid ${c.line2};box-shadow:${cardShadow(0.5)};cursor:pointer;`, { onClick });
   tile.classList.add('hoverable', 'qrow');
-  const chip = el('div', `width:40px;height:40px;border-radius:12px;display:flex;align-items:center;justify-content:center;background:${tint ? (tint + '22') : c.accentSoft};color:${tint || c.accentText};flex:none;`);
+  const chip = el('div', `width:32px;height:32px;border-radius:10px;display:flex;align-items:center;justify-content:center;background:${tint ? (tint + '22') : c.accentSoft};color:${tint || c.accentText};flex:none;`);
   chip.appendChild(svg(icon));
   tile.appendChild(chip);
-  tile.appendChild(el('div', `font-size:12.5px;font-weight:600;color:${c.text};white-space:nowrap;`, { text: label }));
+  tile.appendChild(el('div', `flex:1;min-width:0;font-size:13.5px;font-weight:600;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: label }));
   return tile;
 }
 // One row of the destinations the tab bar DOESN'T carry (Browse and My Telawat
@@ -2306,15 +2318,15 @@ function quickTile(icon, label, onClick, tint) {
 function homeQuickActions() {
   const t = L();
   const row = el('div', 'display:flex;gap:10px;');
-  const radioTile = quickTile(ICON.radio(20), t.radioSection, () => go('radio'), '#c0473c');
+  const radioTile = quickTile(ICON.radio(18), t.radioSection, () => go('radio'), '#c0473c');
   if (!state.stationsSeen) {
+    // On the tile's top corner, so it never squeezes the label in the half-width tile.
     radioTile.style.position = 'relative';
-    const b = newBadge();
-    b.style.cssText += 'position:absolute;top:9px;inset-inline-end:9px;';
+    const b = newBadge(); b.style.cssText += `position:absolute;top:-8px;inset-inline-end:10px;box-shadow:0 2px 6px -1px rgba(0,0,0,0.35);`;
     radioTile.appendChild(b);
   }
   row.appendChild(radioTile);
-  row.appendChild(quickTile(ICON.heart(20), t.favorites, () => go('favorites')));
+  row.appendChild(quickTile(ICON.heart(18), t.favorites, () => go('favorites')));
   return row;
 }
 
@@ -2671,21 +2683,9 @@ function homeScreen() {
   const scroll = el('div', 'flex:1;overflow-y:auto;padding:14px 18px 8px;'); scroll.className = 'qscroll qfademask qstagger';
   const sectionHeading = (txt, mt) => catHeading(txt, mt); // same mushaf-style rule everywhere
 
-  // Listening-streak strip (7 misbaha beads + streak count) — glanceable, one tap
-  // to the full sheet. Forced fetch: the strip must be current the moment you
-  // look at it, never a throttled-stale zero.
-  scroll.appendChild(streakStripNode());
-  refreshListenLog(true);
-
-  // Friday-only: the Surah Al-Kahf suggestion card (see fridayKahfNode).
-  if (fridayKahfVisible()) scroll.appendChild(fridayKahfNode());
-
-  // Quick-action tiles — a 2×2 grid of the main destinations (Browse, Live radio,
-  // Favorites, My Telawat) right at the top, so every primary place the user might
-  // want is one tap away from home (the footer only fits three). Favorites in
-  // particular had no direct home entry before this.
-  scroll.appendChild(sectionHeading(t.quickActions, '6px 0 10px'));
-  scroll.appendChild(homeQuickActions());
+  // Order: what you were listening to comes FIRST (it's why most people open the
+  // popup), then the Friday Al-Kahf card, one compact row of shortcuts, the
+  // streak strip, the radio card, and the reciter list.
 
   // The "Last Played" card reflects the LAST source the user started. If that was
   // the live radio, the card itself IS the radio — so we render only the radio
@@ -2693,7 +2693,7 @@ function homeScreen() {
   const lastWasRadio = state.hasPlayed && state.lastRadio;
 
   // Before the first play this is a "Quick start" suggestion, not real history.
-  const lpHeading = sectionHeading(state.hasPlayed ? t.lastPlayed : t.quickStart, '22px 0 10px');
+  const lpHeading = sectionHeading(state.hasPlayed ? t.lastPlayed : t.quickStart, '2px 0 10px');
   // Ref the LABEL, not the row: the row also holds the mushaf diamond + hairline,
   // and writing textContent on it wiped them (leaving unstyled black text).
   scroll.appendChild(lpHeading); refs.homeHeading = lpHeading.firstChild;
@@ -2708,16 +2708,16 @@ function homeScreen() {
     const lp = el('div', `position:relative;overflow:hidden;display:flex;align-items:center;gap:12px;padding:14px;border-radius:18px;background:${geoTileBg()}, ${heroGradient()};border:1px solid ${c.line2};box-shadow:${cardShadow(1.2)};cursor:pointer;`, { onClick: openLastPlayed }); lp.classList.add('hoverable');
     lp.appendChild(heroOrnament(c.accentText));
     const lpAv = lpLocal
-      ? el('div', `width:44px;height:44px;border-radius:11px;background:${c.panel2};display:flex;align-items:center;justify-content:center;color:${c.accentText};flex:none;`)
-      : avatarArtNode(reciterIndex(state.reciterId), 44, 15, reciterInitials(), '11px');
+      ? el('div', `width:50px;height:50px;border-radius:13px;background:${c.panel2};display:flex;align-items:center;justify-content:center;color:${c.accentText};flex:none;`)
+      : avatarArtNode(reciterIndex(state.reciterId), 50, 17, reciterInitials(), '13px');
     if (lpLocal) lpAv.appendChild(svg(ICON.upload(20)));
     const lpMid = el('div', 'flex:1;min-width:0;');
-    const lpName = el('div', `font-size:14.5px;font-weight:600;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: lpLocal ? (lpU ? lpU.name : t.myTelawat) : reciterName() });
-    const lpSurah = el('div', `font-size:12.5px;color:${c.sub};margin-top:1px;`, { text: lpLocal ? t.myTelawat : L().surahLabel(surahName()) });
+    const lpName = el('div', `font-size:16px;font-weight:700;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;letter-spacing:-0.2px;`, { text: lpLocal ? (lpU ? lpU.name : t.myTelawat) : reciterName() });
+    const lpSurah = el('div', `font-size:13.5px;color:${c.sub};margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: lpLocal ? t.myTelawat : L().surahLabel(surahName()) });
     lpMid.appendChild(lpName); lpMid.appendChild(lpSurah);
     // The button toggles play/pause in place (it does NOT open the player — only
     // tapping the rest of the card does). el()'s onClick stops propagation for us.
-    const lpBtn = el('div', `width:40px;height:40px;border-radius:50%;background:${c.accent};display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer;box-shadow:0 4px 12px -3px ${c.glow};`, { onClick: toggleLastPlayed }); lpBtn.classList.add('hoverable');
+    const lpBtn = el('div', `width:44px;height:44px;border-radius:50%;background:${c.accent};display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer;box-shadow:0 4px 12px -3px ${c.glow};`, { onClick: toggleLastPlayed }); lpBtn.classList.add('hoverable');
     lp.appendChild(lpAv); lp.appendChild(lpMid); lp.appendChild(lpBtn);
     // Slim live progress line along the card's bottom edge — home mirrors playback
     // at a glance the way the mini bar does (width 0 when nothing is loaded).
@@ -2732,7 +2732,24 @@ function homeScreen() {
     homeCardReciterId = state.reciterId;
     renderHomeBtn();
 
-    // Standalone live-radio section — only when it isn't already the card above.
+  }
+
+  // Friday-only: the Surah Al-Kahf suggestion card (see fridayKahfNode).
+  if (fridayKahfVisible()) { const kahf = fridayKahfNode(); kahf.style.margin = '12px 0 0'; scroll.appendChild(kahf); }
+
+  // Shortcuts the tab bar doesn't carry (Live radio, Favorites), as one compact row.
+  const quick = homeQuickActions(); quick.style.marginTop = '12px';
+  scroll.appendChild(quick);
+
+  // Listening-streak strip (7 misbaha beads + streak count) — glanceable, one tap
+  // to the full sheet. Forced fetch: the strip must be current the moment you
+  // look at it, never a throttled-stale zero.
+  const streak = streakStripNode(); streak.style.margin = '12px 0 0';
+  scroll.appendChild(streak);
+  refreshListenLog(true);
+
+  // Standalone live-radio section — only when it isn't already the card above.
+  if (!lastWasRadio) {
     scroll.appendChild(sectionHeading(t.radioSection, '22px 0 8px'));
     scroll.appendChild(radioCardNode());
   }
@@ -2748,8 +2765,9 @@ function homeScreen() {
   // The full 120-reciter list is ~90% of home's build cost and sits below the
   // fold, so it fills in right after the first paint instead of delaying it.
   const recWrap = el('div');
+  recWrap.appendChild(skeletonRows(4));   // placeholders for the frame before the list fills in
   scroll.appendChild(recWrap);
-  afterPaint(() => { if (recWrap.isConnected !== false && state.screen === 'home') fillReciterSections(recWrap, null, false); });
+  afterPaint(() => { if (recWrap.isConnected !== false && state.screen === 'home') { recWrap.innerHTML = ''; fillReciterSections(recWrap, null, false); } });
   scroll.appendChild(kofiButton());
   root.appendChild(scroll);
 
@@ -2989,14 +3007,52 @@ function fillBrowseList() {
   // Searching but nothing matched: show a quiet empty state instead of a blank list.
   if (q && list.childElementCount === before) list.appendChild(searchEmptyState());
 }
+// One empty-state component for every screen: a soft tile with the screen's
+// icon, a title, a line of guidance, and (optionally) the action that fills it.
+// `muted` uses the neutral tile (search: nothing is "wrong", just no match).
+function emptyState({ icon, title, sub, actionLabel, onAction, muted, pad }) {
+  const c = T();
+  const wrap = el('div', `display:flex;flex-direction:column;align-items:center;text-align:center;padding:${pad || '40px 26px'};`); wrap.classList.add('qcardrise');
+  const ring = el('div', `position:relative;width:68px;height:68px;border-radius:22px;background:${muted ? c.panel2 : c.accentSoft};border:1px solid ${c.line2};display:flex;align-items:center;justify-content:center;color:${muted ? c.faint : c.accentText};margin-bottom:16px;overflow:hidden;`);
+  // The same faint 8-point star the avatars carry, behind the icon.
+  const orn = el('div', `position:absolute;inset:4px;pointer-events:none;opacity:0.22;color:${muted ? c.faint : c.accentText};`);
+  orn.innerHTML = '<svg viewBox="0 0 100 100" width="100%" height="100%"><g fill="none" stroke="currentColor" stroke-width="2.4"><rect x="20" y="20" width="60" height="60"/><rect x="20" y="20" width="60" height="60" transform="rotate(45 50 50)"/></g></svg>';
+  ring.appendChild(orn);
+  const ic = svg(icon); if (ic && ic.style) ic.style.position = 'relative';
+  ring.appendChild(ic);
+  wrap.appendChild(ring);
+  wrap.appendChild(el('div', `font-size:16px;font-weight:700;color:${c.text};letter-spacing:-0.2px;`, { text: title }));
+  if (sub) wrap.appendChild(el('div', `font-size:13.5px;color:${c.sub};margin-top:6px;line-height:1.55;max-width:260px;`, { text: sub }));
+  if (actionLabel && onAction) {
+    const btn = el('div', `margin-top:18px;padding:10px 20px;border-radius:22px;background:${accentGradient()};color:#fff;font-size:13.5px;font-weight:600;cursor:pointer;box-shadow:0 6px 16px -6px ${c.glow};`, { text: actionLabel, onClick: onAction });
+    btn.classList.add('hoverable');
+    wrap.appendChild(btn);
+  }
+  return wrap;
+}
 // Centered "no matches" block for an empty search result.
 function searchEmptyState() {
-  const c = T(), t = L();
-  const wrap = el('div', 'display:flex;flex-direction:column;align-items:center;text-align:center;padding:44px 28px;'); wrap.classList.add('qcardrise');
-  const ring = el('div', `width:60px;height:60px;border-radius:50%;background:${c.panel2};display:flex;align-items:center;justify-content:center;color:${c.faint};margin-bottom:14px;`); ring.appendChild(svg(ICON.search(c.faint)));
-  wrap.appendChild(ring);
-  wrap.appendChild(el('div', `font-size:14.5px;font-weight:600;color:${c.text};`, { text: t.noResults }));
-  wrap.appendChild(el('div', `font-size:13.5px;color:${c.faint};margin-top:6px;line-height:1.5;max-width:230px;`, { text: t.noResultsSub }));
+  const t = L();
+  return emptyState({ icon: ICON.search(T().faint), title: t.noResults, sub: t.noResultsSub, muted: true });
+}
+// Loading placeholders: neutral bars with a sweeping sheen (.qskel).
+function skelBar(width, height, extra) {
+  const c = T();
+  // mixHex weights its FIRST colour: 0.94 = 6% of the text colour over the panel.
+  const base = mixHex(c.panel2, c.text, state.theme === 'dark' ? 0.94 : 0.95);
+  const hi = mixHex(c.panel2, c.text, state.theme === 'dark' ? 0.87 : 0.9);
+  const b = el('div', `width:${width};height:${height}px;border-radius:${Math.ceil(height / 2)}px;background:linear-gradient(90deg, ${base} 0%, ${hi} 50%, ${base} 100%);${extra || ''}`);
+  b.classList.add('qskel');
+  return b;
+}
+function skeletonRows(n) {
+  const wrap = el('div', '', { 'aria-hidden': 'true' });
+  for (let i = 0; i < n; i++) {
+    const row = el('div', 'display:flex;align-items:center;gap:12px;padding:10px 12px;margin-bottom:4px;');
+    row.appendChild(skelBar('40px', 40, 'flex:none;'));
+    row.appendChild(skelBar((48 + (i * 17) % 34) + '%', 12));
+    wrap.appendChild(row);
+  }
   return wrap;
 }
 
@@ -3156,12 +3212,7 @@ function playlistsScreen() {
     state.playlists.forEach((p) => scroll.appendChild(playlistHubRow(p.id, false)));
   } else {
     // Gentle hint under Favorites when no user playlists exist yet.
-    const hint = el('div', 'display:flex;flex-direction:column;align-items:center;text-align:center;padding:30px 24px 18px;');
-    const ring = el('div', `width:58px;height:58px;border-radius:16px;background:${c.accentSoft};display:flex;align-items:center;justify-content:center;color:${c.accent};margin-bottom:14px;`); ring.appendChild(svg(ICON.playlist(26)));
-    hint.appendChild(ring);
-    hint.appendChild(el('div', `font-size:14.5px;font-weight:600;color:${c.text};`, { text: t.noPlaylists }));
-    hint.appendChild(el('div', `font-size:12.5px;color:${c.faint};margin-top:6px;line-height:1.5;max-width:250px;`, { text: t.noPlaylistsSub }));
-    scroll.appendChild(hint);
+    scroll.appendChild(emptyState({ icon: ICON.playlist(28), title: t.noPlaylists, sub: t.noPlaylistsSub, pad: '28px 24px 16px' }));
   }
 
   // New playlist — creates an empty list and opens it.
@@ -3261,20 +3312,21 @@ function playlistEntryRow(id, f, idx) {
   const mid = el('div', 'flex:1;min-width:0;');
   if (isLocal) {
     const u = uploadById(f.uploadId);
-    const av = el('div', `width:42px;height:42px;border-radius:11px;background:${c.panel2};display:flex;align-items:center;justify-content:center;color:${c.accentText};flex:none;`); av.appendChild(svg(ICON.upload(20)));
+    const av = el('div', `width:40px;height:40px;border-radius:11px;background:${c.panel2};display:flex;align-items:center;justify-content:center;color:${c.accentText};flex:none;`); av.appendChild(svg(ICON.upload(19)));
     row.appendChild(av);
     mid.appendChild(el('div', `font-size:14.5px;font-weight:600;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: u ? u.name : L().telawaMissing }));
     mid.appendChild(el('div', `font-size:12.5px;color:${c.sub};margin-top:1px;`, { text: L().myTelawat }));
   } else {
     const r = reciterById(f.reciterId);
     const ch = chapterByNum(f.surahNum) || { num: f.surahNum, name: f.surahNum, arabic: '' };
-    row.appendChild(avatarArtNode(reciterIndex(f.reciterId), 42, 14, reciterInitialsFor(r)));
+    row.appendChild(avatarArtNode(reciterIndex(f.reciterId), 40, 14, reciterInitialsFor(r)));
     mid.appendChild(el('div', `font-size:14.5px;font-weight:600;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: L().surahLabel(chapterName(ch)) }));
     mid.appendChild(el('div', `font-size:12.5px;color:${c.sub};margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: reciterLabel(r) }));
   }
   row.appendChild(mid);
   // The entry that's currently the active source gets the now-playing bars.
   if (curFavMatch(f)) row.appendChild(nowPlayingGlyph());
+  if (curFavMatch(f)) row.style.background = c.accentSoft;
   // Remove control. Favorites uses the filled heart (unfavorite); user playlists
   // use a subtle minus/trash so it reads as "remove from THIS list" (not delete).
   // Removal is immediate but recoverable: the toast carries an Undo that puts the
@@ -3294,7 +3346,7 @@ function playlistEntryRow(id, f, idx) {
       if ((state.screen === 'playlistDetail' || state.screen === 'favorites') && state.openPlaylist === id) fillPlaylistDetail(id);
     });
   }});
-  rm.classList.add('hoverable'); rm.appendChild(svg(isFav ? ICON.heartFill(18) : ICON.trash(17)));
+  rm.classList.add('hoverable', 'qact'); rm.appendChild(svg(isFav ? ICON.heartFill(18) : ICON.trash(17)));
   row.appendChild(rm);
   return row;
 }
@@ -3307,12 +3359,11 @@ function fillPlaylistDetail(id) {
   if (refs.plPlayAll) refs.plPlayAll.style.display = items.length ? 'flex' : 'none';
   if (!items.length) {
     const isFav = id === FAVORITES_ID;
-    const empty = el('div', 'display:flex;flex-direction:column;align-items:center;text-align:center;padding:48px 24px;');
-    const ring = el('div', `width:64px;height:64px;border-radius:${isFav ? '50%' : '18px'};background:${c.accentSoft};display:flex;align-items:center;justify-content:center;color:${c.accent};margin-bottom:16px;`); ring.appendChild(svg(isFav ? ICON.heart(30) : ICON.playlist(30)));
-    empty.appendChild(ring);
-    empty.appendChild(el('div', `font-size:14.5px;font-weight:600;color:${c.text};`, { text: isFav ? t.noFavorites : t.playlistEmpty }));
-    empty.appendChild(el('div', `font-size:13.5px;color:${c.faint};margin-top:6px;line-height:1.5;max-width:240px;`, { text: isFav ? t.noFavoritesSub : t.playlistEmptySub }));
-    list.appendChild(empty);
+    list.appendChild(emptyState({
+      icon: isFav ? ICON.heart(30) : ICON.playlist(30),
+      title: isFav ? t.noFavorites : t.playlistEmpty, sub: isFav ? t.noFavoritesSub : t.playlistEmptySub,
+      actionLabel: t.browseReciters, onAction: () => go('browse', { tab: 'reciters', search: '', browseCat: 'all' })
+    }));
     return;
   }
   items.forEach((f, i) => list.appendChild(playlistEntryRow(id, f, i)));
@@ -3387,35 +3438,28 @@ function telawatScreen() {
     e.target.value = ''; // allow re-picking the same file(s) later
     if (files.length) addUploadFiles(files);
   });
-  // Intro line so users understand WHAT this screen is for (not all reciters/telawat
-  // exist in the catalog; here they can add their own MP3 to listen in-app).
-  scroll.appendChild(el('div', `font-size:12.5px;color:${c.sub};margin:8px 16px 4px;line-height:1.55;`, { text: t.telawaIntro }));
-
-  const addBtn = el('div', `display:flex;flex-direction:column;align-items:center;gap:6px;margin:8px 16px 6px;padding:17px 13px;border-radius:16px;background:${c.accentSoft};border:1.5px dashed ${c.accent};color:${c.accentText};cursor:pointer;`, { onClick: () => fileInput.click() });
-  addBtn.classList.add('hoverable');
-  const addTop = el('div', 'display:flex;align-items:center;gap:8px;font-size:14.5px;font-weight:600;');
-  addTop.appendChild(svg(ICON.upload(18)));
-  addTop.appendChild(el('span', '', { text: t.addTelawa }));
-  addBtn.appendChild(addTop);
-  addBtn.appendChild(el('div', `font-size:11.5px;font-weight:500;color:${c.sub};text-align:center;line-height:1.4;`, { text: t.addTelawaHint }));
-  scroll.appendChild(addBtn);
   scroll.appendChild(fileInput);
-
-  // Uploads are device-local — they don't sync across computers.
-  scroll.appendChild(el('div', `font-size:11.5px;color:${c.faint};margin:0 16px 8px;line-height:1.5;`, { text: t.telawaDeviceNote }));
-
   if (!state.uploads.length) {
-    const empty = el('div', 'display:flex;flex-direction:column;align-items:center;text-align:center;padding:36px 24px;');
-    const ring = el('div', `width:64px;height:64px;border-radius:50%;background:${c.accentSoft};display:flex;align-items:center;justify-content:center;color:${c.accent};margin-bottom:16px;`); ring.appendChild(svg(ICON.upload(28)));
-    empty.appendChild(ring);
-    empty.appendChild(el('div', `font-size:14.5px;font-weight:600;color:${c.text};`, { text: t.noTelawat }));
-    empty.appendChild(el('div', `font-size:13.5px;color:${c.faint};margin-top:6px;line-height:1.5;max-width:250px;`, { text: t.noTelawatSub }));
-    scroll.appendChild(empty);
+    // Empty: ONE block that explains the screen and carries the add action (it
+    // used to stack an intro, a dashed button and a second "nothing here" block).
+    scroll.appendChild(emptyState({ icon: ICON.upload(28), title: t.noTelawat, sub: t.telawaIntro, actionLabel: t.addTelawa, onAction: () => fileInput.click(), pad: '34px 26px 14px' }));
   } else {
+    // With uploads, a slim add row heads the list.
+    const addBtn = el('div', `display:flex;align-items:center;gap:12px;margin:6px 16px 8px;padding:10px 12px;border-radius:14px;background:${c.accentSoft};border:1.5px dashed ${c.accent};color:${c.accentText};cursor:pointer;`, { onClick: () => fileInput.click() });
+    addBtn.classList.add('hoverable');
+    const plus = el('div', `width:40px;height:40px;border-radius:11px;display:flex;align-items:center;justify-content:center;flex:none;background:${c.accentSoft};`); plus.appendChild(svg(ICON.upload(19)));
+    addBtn.appendChild(plus);
+    const at = el('div', 'flex:1;min-width:0;');
+    at.appendChild(el('div', 'font-size:14.5px;font-weight:600;', { text: t.addTelawa }));
+    at.appendChild(el('div', `font-size:12.5px;color:${c.sub};margin-top:1px;`, { text: t.addTelawaHint }));
+    addBtn.appendChild(at);
+    scroll.appendChild(addBtn);
     const list = el('div', 'padding:0 16px;');
     state.uploads.forEach((u) => list.appendChild(telawaRowNode(u)));
     scroll.appendChild(list);
   }
+  // Uploads are device-local — they don't sync across computers.
+  scroll.appendChild(el('div', `font-size:11.5px;color:${c.faint};margin:${state.uploads.length ? 10 : 2}px 22px 8px;line-height:1.5;text-align:${state.uploads.length ? 'start' : 'center'};`, { text: t.telawaDeviceNote }));
 
   root.appendChild(scroll);
   return root;
@@ -3425,42 +3469,53 @@ function telawaRowNode(u) {
   const c = T(), t = L();
   const fav = state.favorites.some((f) => f.kind === 'local' && f.uploadId === u.id);
   const playing = isLocalId(state.reciterId) && state.reciterId === u.id;
-  const row = el('div', `display:flex;align-items:center;gap:12px;padding:10px 6px;margin-bottom:4px;border-radius:13px;cursor:pointer;background:${playing ? c.accentSoft : 'transparent'};`, { onClick: () => playUpload(u.id) });
+  const row = el('div', `display:flex;align-items:center;gap:12px;padding:10px 12px;margin-bottom:4px;border-radius:13px;cursor:pointer;background:${playing ? c.accentSoft : 'transparent'};`, { onClick: () => playUpload(u.id) });
   row.classList.add('hoverable', 'qrow');
-  const av = el('div', `width:42px;height:42px;border-radius:11px;background:${c.panel2};display:flex;align-items:center;justify-content:center;color:${c.accentText};flex:none;`); av.appendChild(svg(ICON.upload(20)));
+  const av = el('div', `width:40px;height:40px;border-radius:11px;background:${c.panel2};display:flex;align-items:center;justify-content:center;color:${c.accentText};flex:none;`); av.appendChild(svg(ICON.upload(19)));
   row.appendChild(av);
   const mid = el('div', 'flex:1;min-width:0;');
   mid.appendChild(el('div', `font-size:14.5px;font-weight:600;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: u.name }));
   mid.appendChild(el('div', `font-size:12.5px;color:${c.sub};margin-top:1px;`, { text: fmtSize(u.sizeBytes) }));
   row.appendChild(mid);
-  // The upload that's currently the active source gets the now-playing bars.
+  // The upload that's currently the active source gets the now-playing bars; a
+  // favourited one shows a small filled heart (state, not a button).
   if (playing) row.appendChild(nowPlayingGlyph());
-  // Favorite toggle (independent of what's currently playing).
-  const favBtn = el('div', `width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer;color:${fav ? c.accent : c.sub};`, { title: fav ? t.tipUnfavorite : t.tipFavorite, onClick: () => {
+  if (fav) { const h = el('div', `display:flex;flex:none;color:${c.accent};`, { 'aria-hidden': 'true' }); h.appendChild(svg(ICON.heartFill(15))); row.appendChild(h); }
+  // Every action (favourite, add to playlist, rename, delete) lives in one menu —
+  // four always-visible icons squeezed the name into a few letters.
+  const more = el('div', `width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer;color:${c.sub};`, { title: t.moreActions, onClick: () => telawaActionsSheet(u) });
+  more.classList.add('hoverable'); more.appendChild(svg(ICON.more(20)));
+  row.appendChild(more);
+  return row;
+}
+// The upload row's action menu, as a bottom sheet.
+function telawaActionsSheet(u) {
+  const c = T(), t = L();
+  const fav = state.favorites.some((f) => f.kind === 'local' && f.uploadId === u.id);
+  closeModalSheet();
+  const overlay = el('div', 'position:absolute;inset:0;background:rgba(5,15,10,0.5);display:flex;align-items:flex-end;z-index:21;animation:qfade .15s ease;', { onClick: closeModalSheet, tabbable: false });
+  overlay.classList.add('qdim');
+  const sheet = el('div', `width:100%;background:${c.panel};border-radius:20px 20px 0 0;padding:20px 14px 18px;box-shadow:0 -8px 30px rgba(0,0,0,0.4);`, { onClick: (e) => e.stopPropagation(), tabbable: false });
+  sheet.classList.add('qsheet');
+  sheet.appendChild(el('div', `width:38px;height:4px;border-radius:4px;background:${c.line2};margin:0 auto 14px;`));
+  sheet.appendChild(el('div', `font-size:16px;font-weight:700;color:${c.text};margin:0 6px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: u.name }));
+  const item = (icon, label, onPick, danger) => {
+    const r = el('div', `display:flex;align-items:center;gap:14px;padding:12px;border-radius:12px;cursor:pointer;color:${danger ? '#d0493d' : c.text};font-size:14.5px;font-weight:500;`, { onClick: () => { closeModalSheet(); onPick(); } });
+    r.classList.add('hoverable');
+    const ic = el('div', `display:flex;flex:none;color:${danger ? '#d0493d' : c.sub};`); ic.appendChild(svg(icon));
+    r.appendChild(ic); r.appendChild(el('span', '', { text: label }));
+    sheet.appendChild(r);
+  };
+  item(fav ? ICON.heartFill(19) : ICON.heart(19), fav ? t.tipUnfavorite : t.tipFavorite, () => {
     const i = state.favorites.findIndex((f) => f.kind === 'local' && f.uploadId === u.id);
     if (i >= 0) { state.favorites.splice(i, 1); flash(t.removedFavorite); }
     else { state.favorites.push({ kind: 'local', uploadId: u.id }); flash(t.addedFavorite); }
     savePersisted(); buildScreen();
-  }});
-  favBtn.classList.add('hoverable'); favBtn.appendChild(svg(fav ? ICON.heartFill(18) : ICON.heart(18)));
-  row.appendChild(favBtn);
-  // Add to a playlist — opens the picker for this upload as a single entry.
-  const addP = el('div', `width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer;color:${c.sub};`, { title: t.tipAddToPlaylist, onClick: () => addToPlaylistSheet([{ kind: 'local', uploadId: u.id }]) });
-  addP.classList.add('hoverable'); addP.appendChild(svg(ICON.addToPlaylist(18)));
-  row.appendChild(addP);
-  // Rename (in-popup prompt sheet — native prompt() doesn't work in MV3 popups).
-  const ren = el('div', `width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer;color:${c.sub};`, { title: t.renameTelawa, onClick: () => {
-    promptSheet({ title: t.renameTelawa, value: u.name, placeholder: t.telawaNamePlaceholder, onSubmit: (name) => { if (name != null && name.trim()) renameUploadById(u.id, name); } });
-  }});
-  ren.classList.add('hoverable'); ren.appendChild(svg(ICON.pencil(17)));
-  row.appendChild(ren);
-  // Delete (in-popup confirm sheet — native confirm() doesn't work in MV3 popups).
-  const del = el('div', `width:34px;height:34px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer;color:${c.sub};`, { title: t.deleteTelawa, onClick: () => {
-    confirmSheet({ title: t.deleteTelawa, message: t.deleteTelawaConfirm(u.name), confirmLabel: t.delete, danger: true, onConfirm: () => deleteUploadById(u.id) });
-  }});
-  del.classList.add('hoverable'); del.appendChild(svg(ICON.trash(17)));
-  row.appendChild(del);
-  return row;
+  });
+  item(ICON.addToPlaylist(19), t.tipAddToPlaylist, () => addToPlaylistSheet([{ kind: 'local', uploadId: u.id }]));
+  item(ICON.pencil(18), t.renameTelawa, () => promptSheet({ title: t.renameTelawa, value: u.name, placeholder: t.telawaNamePlaceholder, onSubmit: (name) => { if (name != null && name.trim()) renameUploadById(u.id, name); } }));
+  item(ICON.trash(18), t.deleteTelawa, () => confirmSheet({ title: t.deleteTelawa, message: t.deleteTelawaConfirm(u.name), confirmLabel: t.delete, danger: true, onConfirm: () => deleteUploadById(u.id) }), true);
+  overlay.appendChild(sheet); mountSheet(overlay, sheet, u.name, 'modalSheet');
 }
 
 function fmtSize(b) {
@@ -3490,10 +3545,18 @@ function playerScreen() {
   const geoTint = state.isLive ? '#e0483b' + (state.theme === 'dark' ? '30' : '2e') : c.accentText + (state.theme === 'dark' ? '30' : '2a');
   const geo = el('div', `position:absolute;top:0;left:0;right:0;height:300px;pointer-events:none;background:${geoTileBg(geoTint)};-webkit-mask-image:${geoMask};mask-image:${geoMask};`);
 
-  const head = el('div', `display:flex;align-items:center;gap:12px;padding:16px 16px 14px;border-bottom:1px solid ${c.line};`);
-  const back = el('div', `width:34px;height:34px;border-radius:9px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.sub};`, { title: t.tipBack, onClick: () => go(playerBackTarget()) }); back.classList.add('hoverable'); back.appendChild(svg(ICON.back(t.rtl)));
-  head.appendChild(back); head.appendChild(frag(APP_LOGO(36, 10)).firstChild);
-  const ht = el('div', 'flex:1;'); ht.appendChild(el('div', `font-size:16px;font-weight:700;color:${c.text};`, { text: 'Quranify' })); ht.appendChild(el('div', `font-size:12.5px;color:${c.faint};`, { text: t.subtitle })); head.appendChild(ht);
+  // Header: "Now playing" + where it's playing from (the surah's place in the
+  // Quran, the playlist, My Telawat or the live radio) instead of the app logo —
+  // the screen already says what plays; the header gives the context.
+  const head = el('div', `display:flex;align-items:center;gap:8px;padding:12px 12px 11px;border-bottom:1px solid ${c.line};`);
+  const back = el('div', `width:34px;height:34px;border-radius:9px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.sub};flex:none;`, { title: t.tipBack, onClick: () => go(playerBackTarget()) }); back.classList.add('hoverable'); back.appendChild(svg(ICON.back(t.rtl)));
+  head.appendChild(back);
+  const ctx = playerContext();
+  const ht = el('div', 'flex:1;min-width:0;padding-inline-start:2px;');
+  const ctxLabel = el('div', `font-size:10.5px;font-weight:800;color:${c.label};text-transform:uppercase;letter-spacing:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: ctx.label });
+  const ctxText = el('div', `font-size:13.5px;font-weight:600;color:${c.text};margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: ctx.text });
+  ht.appendChild(ctxLabel); ht.appendChild(ctxText); head.appendChild(ht);
+  refs.playerCtxLabel = ctxLabel; refs.playerCtxText = ctxText;
   // Favorite (heart) — pins the current reciter+surah pair. A live stream isn't a
   // reciter+surah pair, so there's nothing to favorite — hide the heart entirely.
   if (!state.isLive) {
@@ -3519,27 +3582,27 @@ function playerScreen() {
   // Sizing note: avatar 92 (was 104) + the tightened margins below pull the whole
   // now-playing stack up just enough that the ayah card's top edge peeks above
   // the fold — half-visible content is the scroll cue the fade mask alone wasn't.
-  const top = el('div', 'position:relative;padding:12px 22px 10px;text-align:center;');
+  const top = el('div', 'position:relative;padding:8px 22px 8px;text-align:center;');
   const isLocal = isLocalId(state.reciterId);
   const localU = isLocal ? uploadById(state.reciterId) : null;
   // Avatar: live radio = red broadcast; local upload = upload glyph; else reciter initials.
   let av;
   if (state.isLive) {
-    av = el('div', `width:92px;height:92px;border-radius:50%;margin:0 auto;background:#c0473c;display:flex;align-items:center;justify-content:center;color:#fff;box-shadow:0 12px 32px -8px rgba(192,71,60,0.45);`);
+    av = el('div', `width:86px;height:86px;border-radius:50%;margin:0 auto;background:#c0473c;display:flex;align-items:center;justify-content:center;color:#fff;box-shadow:0 12px 32px -8px rgba(192,71,60,0.45);`);
     av.appendChild(svg(ICON.radio(42)));
   } else if (isLocal) {
     // Rounded square (a "squircle") matches the upload tiles used in every list,
     // so a local recitation reads as the same kind of thing on the player as in
     // the list — circles are reserved for people (reciters).
-    av = el('div', `width:92px;height:92px;border-radius:24px;margin:0 auto;background:${c.accentSoft};display:flex;align-items:center;justify-content:center;color:${c.accentText};box-shadow:0 12px 30px -8px ${c.glow};`);
+    av = el('div', `width:86px;height:86px;border-radius:22px;margin:0 auto;background:${c.accentSoft};display:flex;align-items:center;justify-content:center;color:${c.accentText};box-shadow:0 12px 30px -8px ${c.glow};`);
     av.appendChild(svg(ICON.upload(40)));
   } else {
-    av = avatarArtNode(reciterIndex(state.reciterId), 92, 30, reciterInitials());
+    av = avatarArtNode(reciterIndex(state.reciterId), 86, 28, reciterInitials());
     av.style.boxShadow = `0 12px 32px -8px ${c.shadow}`;
   }
   const title = state.isLive ? stationLabel() : (isLocal ? (localU ? localU.name : t.myTelawat) : reciterName());
   const subtitle = state.isLive ? t.radioSub : (isLocal ? t.myTelawat : L().surahLabel(surahName()));
-  const rn = el('div', `font-size:${state.isLive ? 16 : 18}px;font-weight:700;color:${c.text};margin-top:10px;`, { text: title });
+  const rn = el('div', `font-size:${state.isLive ? 16 : 18}px;font-weight:700;color:${c.text};margin-top:8px;`, { text: title });
   // For a built-in reciter the surah line is a TAP TARGET: it opens the surah picker
   // for this reciter, so the user can switch surahs without going Back. On the live
   // radio the same chip opens the station list. Local uploads have neither, so
@@ -3558,7 +3621,7 @@ function playerScreen() {
   // clear focal point of the screen. The halo is a faint radial accent glow sized
   // a little larger than the avatar; av itself keeps its identity for in-place
   // patching (patchPlayerHeader still mutates refs.playerAvatar directly).
-  const halo = el('div', `position:relative;width:114px;height:114px;margin:0 auto;display:flex;align-items:center;justify-content:center;`);
+  const halo = el('div', `position:relative;width:104px;height:104px;margin:0 auto;display:flex;align-items:center;justify-content:center;`);
   const haloGlow = el('div', `position:absolute;inset:0;border-radius:50%;background:radial-gradient(circle at center, ${c.glow} 0%, transparent 68%);`);
   halo.appendChild(haloGlow);
   av.style.margin = '0';            // centering is now the halo's job
@@ -3572,13 +3635,13 @@ function playerScreen() {
   top.appendChild(nosync);
   refs.playerAvatar = av; refs.playerReciter = rn; refs.playerSurah = sn; refs.playerNoSync = nosync;
 
-  const wave = el('div', 'display:flex;align-items:flex-end;justify-content:center;gap:3px;height:30px;margin:10px 0 2px;');
+  const wave = el('div', 'display:flex;align-items:flex-end;justify-content:center;gap:3px;height:30px;margin:8px 0 2px;');
   waveHeights.forEach((h, i) => wave.appendChild(el('span', `width:3px;border-radius:3px;background:${c.accent};height:${h}px;transform-origin:bottom;animation:qwave ${(0.8 + (i % 4) * 0.1).toFixed(2)}s ease-in-out infinite;animation-delay:${(-(i % 7) * 0.13).toFixed(2)}s;animation-play-state:${state.playing ? 'running' : 'paused'};`)));
   top.appendChild(wave); refs.wave = wave;
 
   // Force LTR for the scrubber: elapsed-left / duration-right and left-to-right fill
   // is the universal audio convention, even when the app UI is RTL.
-  const prog = el('div', 'display:flex;align-items:center;gap:10px;margin-top:12px;direction:ltr;');
+  const prog = el('div', 'display:flex;align-items:center;gap:10px;margin-top:10px;direction:ltr;');
   const elapsed = el('span', `font-size:12.5px;color:${c.faint};width:34px;text-align:left;`, { text: fmt(state.elapsed) });
   // The visible track is thin (6px), but the interactive area is a taller transparent
   // wrapper so the seek target is easy to hit. Seek math uses the inner track's rect.
@@ -3632,7 +3695,7 @@ function playerScreen() {
   hit.addEventListener('pointercancel', () => { state.scrubbing = false; knob.style.width = '14px'; knob.style.height = '14px'; bar.style.height = '6px'; patchProgress(); });
   // Live radio has no timeline — replace the scrubber with a "● LIVE" pill.
   if (state.isLive) {
-    const live = el('div', 'display:flex;align-items:center;justify-content:center;gap:8px;margin-top:12px;');
+    const live = el('div', 'display:flex;align-items:center;justify-content:center;gap:8px;margin-top:10px;');
     live.appendChild(el('span', 'width:8px;height:8px;border-radius:50%;background:#e0483b;animation:qpulse 1.4s ease-in-out infinite;'));
     live.appendChild(el('span', `font-size:13.5px;font-weight:700;letter-spacing:0.6px;color:#e0483b;`, { text: t.liveLabel }));
     top.appendChild(live);
@@ -3642,7 +3705,7 @@ function playerScreen() {
 
   // Transport is conventionally LTR (prev on the left, next on the right) even when
   // the UI is RTL — so force LTR on the controls row.
-  const ctrls = el('div', 'display:flex;align-items:center;justify-content:center;gap:16px;margin-top:12px;direction:ltr;');
+  const ctrls = el('div', 'display:flex;align-items:center;justify-content:center;gap:16px;margin-top:10px;direction:ltr;');
   const prevSurahBtn = el('div', `width:40px;height:40px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.sub};`, { onClick: () => gotoSurah(-1), title: t.aPrevSurah }); prevSurahBtn.classList.add('hoverable'); prevSurahBtn.appendChild(svg(ICON.prevTrack(22)));
   const sb1 = el('div', `width:46px;height:46px;border-radius:50%;border:1.6px solid ${c.line2};display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.text};position:relative;`, { onClick: () => skip(-15), title: t.aBack15 }); sb1.classList.add('hoverable'); sb1.appendChild(svg(ICON.skipBack)); sb1.appendChild(el('span', `position:absolute;font-size:8.5px;font-weight:700;color:${c.text};margin-top:2px;pointer-events:none;`, { text: '15', 'aria-hidden': 'true' }));
   const playBtn = el('div', `width:72px;height:72px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 10px 26px -6px ${c.glow}, 0 4px 12px -4px ${c.shadow};`, { onClick: togglePlay });
@@ -3846,7 +3909,17 @@ function fillAyahCard() {
     // total>0 but no verse yet = waiting for sync; versesSurah matching but empty =
     // still fetching; otherwise nothing has played, so prompt to press play.
     const waiting = state.versesSurah === state.surahNum;
-    card.appendChild(el('div', `font-size:13.5px;color:${c.faint};`, { text: total ? '' : (state.status === 'loading' || waiting ? t.loadingVerses : t.pressPlay) }));
+    if (!total && (state.status === 'loading' || waiting)) {
+      // Placeholder lines shaped like a verse (right-aligned, Arabic) and, when a
+      // translation is on, its translation line — instead of a bare "Loading…".
+      const sk = el('div', 'display:flex;flex-direction:column;gap:10px;padding:4px 0 2px;', { role: 'status', 'aria-label': t.loadingVerses });
+      sk.appendChild(skelBar('92%', 14, 'align-self:flex-end;'));
+      sk.appendChild(skelBar('64%', 14, 'align-self:flex-end;'));
+      if (vlang.tid) sk.appendChild(skelBar('78%', 10, `margin-top:6px;align-self:${vlang.rtl ? 'flex-end' : 'flex-start'};`));
+      card.appendChild(sk);
+    } else {
+      card.appendChild(el('div', `font-size:13.5px;color:${c.faint};`, { text: total ? '' : t.pressPlay }));
+    }
   }
 }
 function patchAyahCard() { if (state.screen === 'player') fillAyahCard(); }
@@ -3925,6 +3998,20 @@ function patchPlayerHeader() {
   updateAvatarArt(refs.playerAvatar, reciterIndex(state.reciterId), reciterInitials());
   if (refs.playerNoSync) refs.playerNoSync.style.display = reciterById(state.reciterId).noSync ? 'inline-flex' : 'none';
   patchFavoriteBtn();
+}
+// The player header's context: where the current track comes from.
+function playerContext() {
+  const t = L();
+  if (!state.isLive && state.listId && (state.listId === FAVORITES_ID || playlistById(state.listId))) return { label: t.fromPlaylist, text: playlistName(state.listId) };
+  if (state.isLive) return { label: t.nowPlaying, text: t.radioSection };
+  if (isLocalId(state.reciterId)) return { label: t.nowPlaying, text: t.myTelawat };
+  return { label: t.nowPlaying, text: t.surahOf(Number(state.surahNum) || 1, 114) };
+}
+function patchPlayerContext() {
+  if (!refs.playerCtxText) return;
+  const ctx = playerContext();
+  if (refs.playerCtxLabel.textContent !== ctx.label) refs.playerCtxLabel.textContent = ctx.label;
+  if (refs.playerCtxText.textContent !== ctx.text) refs.playerCtxText.textContent = ctx.text;
 }
 // Show/relabel/hide the "Up next" chip in place from the mirrored snapshot value.
 function patchUpNext() {
@@ -4399,6 +4486,7 @@ document.addEventListener('keydown', (e) => {
     // Its resumed-at toast (if any) belonged to an earlier open of the popup.
     if (typeof snap.reqId === 'number') state.resumeToastReq = snap.reqId;
     state.upNext = snap.upNext || null;
+    state.listId = snap.listId || null;
     state.hasPlayed = true;
     // A RESTORED snapshot (the background came back from storage after a long
     // pause: paused at the saved spot, resumable) lands on home as usual; only a

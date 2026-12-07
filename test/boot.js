@@ -275,6 +275,39 @@ process.on('unhandledRejection', (e) => { failures++; console.error('FAIL  unhan
   p.js("flashAction('x', 'Start over', () => sendCmd('startOver')); state.toastUndo();");
   check('Start over asks the background to restart', !!p.lastSent('startOver'));
 
+  // Home: what you were listening to comes first.
+  p.js("state.appLang='English'; state.isLive=false; state.lastRadio=false; state.hasPlayed=true; go('home');");
+  const scrollKids = p.js("[...appRoot().children[0].children].find((n) => /overflow-y:auto/.test(n.style.cssText)).children");
+  check('home leads with the Last played card', scrollKids[0].children[0] === p.js('refs.homeHeading') && p.js('refs.homeHeading.textContent') === p.js('L().lastPlayed'));
+  check('…with the shortcuts as one compact row after it', scrollKids.findIndex((n) => n.children && n.children.length === 2 && /gap:10px/.test(n.style.cssText)) > 1);
+
+  // Player header: "Now playing" + where it plays from.
+  p.js("state.isLive=false; state.reciterId=7; state.surahNum='18'; state.listId=null; go('player');");
+  check('player header: plain play shows the surah position', p.js('refs.playerCtxLabel.textContent') === 'Now playing' && p.js('refs.playerCtxText.textContent') === 'Surah 18 of 114');
+  p.js("state.playlists=[{id:'p1',name:'Morning',items:[{kind:'builtin',reciterId:7,surahNum:'18'}]}]; applySnapshot({ reqId: 9500, status: 'ready', playing: true, reciterId: 7, surahNum: '18', listId: 'p1', isLive: false });");
+  check('player header: a playlist names the list', p.js('refs.playerCtxLabel.textContent') === 'Playing from playlist' && p.js('refs.playerCtxText.textContent') === 'Morning');
+  p.js("state.isLive=true; state.listId=null; go('player');");
+  check('player header: live radio', p.js('refs.playerCtxText.textContent') === p.js('L().radioSection'));
+  p.js("state.isLive=false;");
+
+  // Lists: secondary row actions are quiet; uploads get one menu.
+  p.js("state.pickReciterId=7; state.pickSurahSearch=''; go('pickSurah');");
+  let quiet = 0; walk(p.js('refs.pickSurahList'), (n) => { if (n.classList && n.classList.contains('qact')) quiet++; });
+  check('surah picker: add-to-playlist buttons are quiet row actions', quiet >= 100);
+  p.js("state.uploads=[{id:'u_1',name:'My recitation',sizeBytes:2400000}]; go('telawat');");
+  check('My Telawat rows use one actions menu', (p.js("telawaActionsSheet(state.uploads[0])"), true));
+
+  // Loading + empty states.
+  p.js("go('player'); state.isLive=false; state.reciterId=7; state.surahNum='2'; state.verses=[]; state.versesSurah='2'; state.status='loading'; state.showTranslation=true; fillAyahCard();");
+  let skel = 0; walk(p.js('refs.ayahCard'), (n) => { if (n.classList && n.classList.contains('qskel')) skel++; });
+  check('verse card shows placeholder lines while loading', skel >= 2);
+  p.js("state.status='ready'; state.favorites=[]; go('favorites');");
+  let cta = false; walk(p.js('refs.plList'), (n) => { if (n.textContent === p.js('L().browseReciters')) cta = true; });
+  check('empty Favorites offers a way to fill it', cta);
+  p.js("state.uploads=[]; go('telawat');");
+  let addCta = false; walk(p.js('appRoot()'), (n) => { if (n.textContent === p.js('L().addTelawa')) addCta = true; });
+  check('empty My Telawat carries the add action in its empty state', addCta);
+
   // Verse translations + footnotes.
   const vl = p.js('VERSE_LANGS.map((l) => l.name)');
   check('11 verse-translation languages', vl.length === 11);

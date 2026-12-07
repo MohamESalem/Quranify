@@ -86,6 +86,8 @@ const I18N = {
     kahfBadge: 'Friday', kahfSub: 'It is Sunnah to read it every Friday', kahfHide: 'Hide for today',
     // Up-next chip + undo toasts
     upNext: (n) => 'Next: ' + n, undo: 'Undo',
+    nowPlaying: 'Now playing', fromPlaylist: 'Playing from playlist', surahOf: (n, total) => 'Surah ' + n + ' of ' + total,
+    browseReciters: 'Browse reciters', moreActions: 'More actions',
     // Rate-us card (home)
     rateTitle: 'Enjoying Quranify?', rateSub: 'A rating on the store helps others find it', rateBtn: 'Rate', rateHide: 'Hide',
     // Accessible names (screen readers) + surahs a reciter has no audio for
@@ -208,6 +210,8 @@ const I18N = {
     kahfBadge: 'الجمعة', kahfSub: 'قراءتها من سنن يوم الجمعة', kahfHide: 'إخفاء لهذا اليوم',
     // شريحة «التالي» وتنبيه التراجع
     upNext: (n) => 'التالي: ' + n, undo: 'تراجع',
+    nowPlaying: 'قيد التشغيل', fromPlaylist: 'يُشغَّل من قائمة', surahOf: (n, total) => 'السورة ' + n + ' من ' + total,
+    browseReciters: 'تصفّح القرّاء', moreActions: 'المزيد',
     // بطاقة التقييم (الرئيسية)
     rateTitle: 'هل يعجبك التطبيق؟', rateSub: 'تقييمك في المتجر يساعد الآخرين في الوصول إليه', rateBtn: 'قيّم', rateHide: 'إخفاء',
     // أسماء الأزرار لقارئات الشاشة + السور غير المتوفرة بصوت القارئ
@@ -330,6 +334,8 @@ const I18N = {
     kahfBadge: 'جمعہ', kahfSub: 'جمعہ کے دن اس کی تلاوت سنت ہے', kahfHide: 'آج کے لیے چھپائیں',
     // «اگلا» چپ اور واپس کریں ٹوسٹ
     upNext: (n) => 'اگلا: ' + n, undo: 'واپس کریں',
+    nowPlaying: 'اب چل رہا ہے', fromPlaylist: 'پلے لسٹ سے', surahOf: (n, total) => 'سورت ' + n + ' از ' + total,
+    browseReciters: 'قراء دیکھیں', moreActions: 'مزید',
     // درجہ بندی کارڈ (ہوم)
     rateTitle: 'کیا آپ کو یہ ایکسٹینشن پسند ہے؟', rateSub: 'اسٹور پر آپ کی درجہ بندی دوسروں کو اسے ڈھونڈنے میں مدد دیتی ہے', rateBtn: 'درجہ بندی کریں', rateHide: 'چھپائیں',
     // اسکرین ریڈر کے لیے بٹنوں کے نام + وہ سورتیں جو اس قاری کی آواز میں نہیں
@@ -452,6 +458,8 @@ const I18N = {
     kahfBadge: 'Vendredi', kahfSub: 'Sa lecture est une sounna du vendredi', kahfHide: 'Masquer pour aujourd’hui',
     // Puce « À suivre » et annulation
     upNext: (n) => 'À suivre : ' + n, undo: 'Annuler',
+    nowPlaying: 'En cours de lecture', fromPlaylist: 'Lecture depuis la playlist', surahOf: (n, total) => 'Sourate ' + n + ' sur ' + total,
+    browseReciters: 'Parcourir les récitateurs', moreActions: 'Plus d’actions',
     // Carte de notation (accueil)
     rateTitle: 'Quranify vous plaît ?', rateSub: 'Une note sur la boutique aide les autres à le découvrir', rateBtn: 'Noter', rateHide: 'Masquer',
     // Noms accessibles (lecteurs d’écran) + sourates indisponibles chez un récitateur

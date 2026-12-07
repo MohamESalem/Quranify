@@ -144,6 +144,16 @@
   .qrow:active { transform: scale(0.975); }
   /* A reusable card-rise on first paint for empty states / banners. */
   .qcardrise { animation: qrise .26s cubic-bezier(.22,1,.36,1) both; }
+  /* Quiet row actions: a row's secondary buttons (add to playlist, remove…) stay
+   * invisible until the row is hovered or holds keyboard focus, so long lists read
+   * calm. Opacity, not display, so rows never reflow and the buttons stay
+   * reachable by Tab (focusing one reveals it). */
+  .qact { opacity: 0; transition: opacity .15s ease; }
+  .qrow:hover .qact, .qrow:focus-within .qact, .qact:focus-visible { opacity: 1; }
+  /* Loading placeholders: neutral bars with a soft sheen sweeping across. */
+  @keyframes qshimmer { 0% { background-position: 100% 0; } 100% { background-position: 0 0; } }
+  .qskel { background-size: 300% 100%; animation: qshimmer 1.4s ease-in-out infinite; }
+  @media (prefers-reduced-motion: reduce) { .qskel { animation: none; } .qact { transition: none; } }
 </style>
 </head>
 <body>

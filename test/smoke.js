@@ -176,6 +176,19 @@ async function testBackground() {
   const pos = h.st.local.quranExtPositions || {};
   check('positions written before rehydrate keep the stored ones', pos['7:2'] && pos['7:2'].at === 900);
 
+  // The list a playlist came from rides on the snapshot (player header context).
+  h = bootBackground(); await wait();
+  await h.send({ cmd: 'playPlaylist', playlist: [{ reciterId: 7, surahNum: '1', title: 'A' }, { reciterId: 9, surahNum: '2', title: 'B' }], index: 0, listId: 'pl_morning', reqId: 1, surahList: SURAHS, settings: SETTINGS });
+  check('a playlist start carries its list id', h.snap().listId === 'pl_morning');
+  await h.evt('ended');
+  check('…kept while the list advances', h.snap().reciterId === 9 && h.st.bcast.slice(-1)[0].listId === 'pl_morning');
+  const savedList = JSON.parse(JSON.stringify(h.st.local));
+  check('…and persisted with the track', savedList.quranExtBgTrack.listId === 'pl_morning');
+  await h.send({ cmd: 'play', reciterId: 7, surahNum: '3', reqId: 2 });
+  check('a normal play clears it', h.st.bcast.slice(-1)[0].listId === null);
+  h = bootBackground({ stored: savedList });
+  check('a restored playlist keeps its list id', (await h.ask('getState')).listId === 'pl_morning');
+
   // Radio stations.
   h = bootBackground(); await wait();
   await h.send({ cmd: 'radio', stationId: 'r-maher', reqId: 1, meta: { title: 'Maher', artist: 'Live' } });

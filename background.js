@@ -62,6 +62,10 @@ let playlistIndex = -1;    // current position within `playlist`
 // How many consecutive broken entries we've skipped in playlist mode — reset as
 // soon as a source actually plays, capped so an all-broken playlist can't spin.
 let playlistErrorSkips = 0;
+// Which of the popup's lists the playlist came from (FAVORITES_ID or a playlist
+// id), so the player can say "Playing from playlist: Morning". Null outside
+// playlist mode; mirrored on the snapshot as listId.
+let playlistListId = null;
 // Highest source-change id minted so far (see nextReq).
 let reqCounter = 0;
 
@@ -176,7 +180,7 @@ function persistTrack(force) {
     elapsed: snapshot.isLive ? 0 : (snapshot.elapsed || 0),
     duration: snapshot.isLive ? 0 : (snapshot.duration || 0),
     reqId: snapshot.reqId || 0,
-    playlist, playlistIndex,
+    playlist, playlistIndex, listId: playlistListId,
     savedAt: now
   } });
 }
@@ -281,6 +285,7 @@ function applyStoredTrack(t) {
   reqCounter = Math.max(reqCounter, snapshot.reqId || 0);
   playlist = Array.isArray(t.playlist) && t.playlist.length ? t.playlist : null;
   playlistIndex = playlist ? Math.min(Math.max(0, t.playlistIndex | 0), playlist.length - 1) : -1;
+  playlistListId = playlist && typeof t.listId === 'string' ? t.listId : null;
   // If the (still-open) offscreen doc already reported, its live status/position
   // are fresher than storage — keep those and only restore the track's identity.
   if (audioReportedSinceBoot) return;
@@ -413,7 +418,7 @@ function currentOrder() {
   return settings.shuffle && playOrder && playOrder.length ? playOrder : surahList;
 }
 
-function clearPlaylist() { playlist = null; playlistIndex = -1; playlistErrorSkips = 0; }
+function clearPlaylist() { playlist = null; playlistIndex = -1; playlistErrorSkips = 0; playlistListId = null; }
 function playlistItemAt(i) { return playlist && playlist.length ? playlist[((i % playlist.length) + playlist.length) % playlist.length] : null; }
 function normalizePlaylist(list) {
   return list.map((it) => ({ reciterId: it.reciterId, surahNum: String(it.surahNum), title: it.title, artist: it.artist }));
@@ -645,6 +650,7 @@ async function sendToOffscreen(msg) {
 
 function broadcast() {
   snapshot.upNext = upNextMeta();   // keep the player's "Up next" chip honest
+  snapshot.listId = playlist && playlist.length ? playlistListId : null;
   updateBadge();
   chrome.runtime.sendMessage({ channel: 'playback', snapshot }).catch(() => {});
 }
@@ -687,6 +693,7 @@ function handleCommand(msg, sendResponse) {
   switch (msg.cmd) {
     case 'getState':
       snapshot.upNext = upNextMeta();
+      snapshot.listId = playlist && playlist.length ? playlistListId : null;
       sendResponse(snapshot);
       return;
     case 'settings':
@@ -722,6 +729,7 @@ function handleCommand(msg, sendResponse) {
       if (Array.isArray(msg.playlist) && msg.playlist.length) {
         playlist = normalizePlaylist(msg.playlist);
         playlistErrorSkips = 0;
+        playlistListId = typeof msg.listId === 'string' ? msg.listId : null;
         playlistIndex = Math.min(Math.max(0, msg.index || 0), playlist.length - 1);
         const it = playlist[playlistIndex];
         startPlay(it.reciterId, it.surahNum, msg.reqId, it.title ? { title: it.title, artist: it.artist || '' } : undefined, true);
@@ -735,6 +743,7 @@ function handleCommand(msg, sendResponse) {
       if (Array.isArray(msg.playlist) && msg.playlist.length) {
         playlist = normalizePlaylist(msg.playlist);
         playlistErrorSkips = 0;
+        playlistListId = typeof msg.listId === 'string' ? msg.listId : null;
         playlistIndex = Math.min(Math.max(0, msg.index || 0), playlist.length - 1);
         persistTrack(true);
         broadcast();
