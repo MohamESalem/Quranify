@@ -2,7 +2,7 @@
 
 Paste each **Detailed description** below into the Developer Dashboard (Store listing → pick the language → Description). The **title** and **summary** come from the packaged `_locales/<lang>/messages.json` (`appName` / `appDesc`), so they change with the upload itself.
 
-**Paste these only after the release with the radio stations is live** (the version after 2.5.0). The 31 radio stations, the remembered positions in long recitations, the 10 translation languages and cross-device sync are new in it.
+**Paste these only after v2.6.0 (or later) is live.** The 31 radio stations, the remembered positions in long recitations, the 10 translation languages and cross-device sync are new in it.
 
 Notes:
 - About 73% of users browse in English, including most users in Egypt, so the English listing matters most. French is second (13%).
