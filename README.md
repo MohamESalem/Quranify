@@ -2,7 +2,7 @@
 
 A Chrome extension (Manifest V3) for listening to the Quran: 70+ reciters (120 recitations, including Makkah & Madinah Taraweeh archives), 31 live radio stations, verse translations, and background playback that keeps going while you browse.
 
-**Version:** 3.0.0
+**Version:** 3.1.0
 
 ---
 
