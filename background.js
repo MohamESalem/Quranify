@@ -46,7 +46,9 @@ let snapshot = {
   hasTrack: false,  // a source has been started (or restored) — resume has something to reload
   restored: false,  // snapshot came from storage on a cold start, not from live audio
   errorKind: null,  // 'missing' (file not on the server) | 'network' — set with status 'error'
-  sleepMin: undefined // sleep timer choice: 0 off, -1 end of surah, >0 minutes (undefined = unknown)
+  sleepMin: undefined, // sleep timer choice: 0 off, -1 end of surah, >0 minutes (undefined = unknown)
+  stationId: null,  // the live radio station (catalog.js STATIONS id) — set with isLive
+  resumedAt: 0      // >0: this track was started at a remembered position (seconds), not 0:00
 };
 
 // Favorites-playlist mode. When the user hits "Play all" on a list, the popup
@@ -165,15 +167,86 @@ function persistTrack(force) {
   if (!force && now - trackPersistedAt < TRACK_PERSIST_MS) return;
   trackPersistedAt = now;
   if (!(chrome.storage && chrome.storage.local)) return;
+  rememberPosition();
+  persistPositions();
   chrome.storage.local.set({ [TRACK_KEY]: {
     hasTrack: !!snapshot.hasTrack,
     reciterId: snapshot.reciterId, surahNum: snapshot.surahNum, isLive: !!snapshot.isLive,
+    stationId: snapshot.stationId || null,
     elapsed: snapshot.isLive ? 0 : (snapshot.elapsed || 0),
     duration: snapshot.isLive ? 0 : (snapshot.duration || 0),
     reqId: snapshot.reqId || 0,
     playlist, playlistIndex,
     savedAt: now
   } });
+}
+
+/* ----------------------------------------------------------------------------
+ * Remembered positions for long recitations. The persisted track above covers
+ * only the CURRENT track, so leaving Al-Baqarah 40 minutes in (for the radio, or
+ * another surah) used to lose the spot. Here every long track keeps its own last
+ * position, and picking it again (a deliberate pick in the popup, not next/prev
+ * or auto-advance) starts there; the popup offers "Start over". Short tracks
+ * always start at 0:00 — resuming a 3-minute surah would only be confusing.
+ * -------------------------------------------------------------------------- */
+const POS_KEY = 'quranExtPositions';
+const POS_MIN_DURATION = 600;           // tracks of 10 min or more
+const POS_MIN_ELAPSED = 60;             // …at least a minute in
+const POS_END_MARGIN = 60;              // the last minute counts as finished
+const POS_MAX = 30;                     // most recent entries kept
+const POS_KEEP_MS = 60 * 86400000;      // and none older than 60 days
+const POS_REWIND = 3;                   // resume a few seconds early, for context
+let positions = {};                     // 'reciterId:surahNum' -> {at, dur, t}
+let positionsDirty = false;
+let positionsHydrated = false;
+function posKey(reciterId, surahNum) { return String(reciterId) + ':' + String(surahNum); }
+// Record (or clear) the current track's position from the live snapshot.
+function rememberPosition() {
+  if (!snapshot.hasTrack || snapshot.isLive) return;
+  const dur = snapshot.duration || 0, at = snapshot.elapsed || 0;
+  if (!(dur >= POS_MIN_DURATION)) return;
+  const k = posKey(snapshot.reciterId, snapshot.surahNum);
+  if (at >= POS_MIN_ELAPSED && at <= dur - POS_END_MARGIN) {
+    positions[k] = { at: Math.round(at), dur: Math.round(dur), t: Date.now() };
+  } else if (positions[k]) {
+    delete positions[k];   // finished (or barely started): next time starts at 0:00
+  } else return;
+  positionsDirty = true;
+}
+function persistPositions() {
+  // Before the stored map is read, a write would replace it with only the
+  // entries this worker has seen — wait for the merge in applyStoredPositions.
+  if (!positionsDirty || !positionsHydrated || !(chrome.storage && chrome.storage.local)) return;
+  positionsDirty = false;
+  const now = Date.now();
+  const keep = {};
+  Object.keys(positions)
+    .filter((k) => positions[k] && now - positions[k].t <= POS_KEEP_MS)
+    .sort((a, b) => positions[b].t - positions[a].t)
+    .slice(0, POS_MAX)
+    .forEach((k) => { keep[k] = positions[k]; });
+  positions = keep;
+  chrome.storage.local.set({ [POS_KEY]: positions });
+}
+function applyStoredPositions(stored) {
+  if (stored && typeof stored === 'object') {
+    Object.keys(stored).forEach((k) => {
+      const p = stored[k];
+      if (!(k in positions) && p && isFinite(p.at) && isFinite(p.t)) positions[k] = p;
+    });
+  }
+  positionsHydrated = true;
+  persistPositions();
+}
+// Where a deliberate pick of this track should start (0 = the beginning).
+function resumePointFor(reciterId, surahNum) {
+  const p = positions[posKey(reciterId, surahNum)];
+  if (!p || Date.now() - p.t > POS_KEEP_MS) return 0;
+  return Math.max(0, p.at - POS_REWIND);
+}
+function forgetPosition(reciterId, surahNum) {
+  const k = posKey(reciterId, surahNum);
+  if (positions[k]) { delete positions[k]; positionsDirty = true; persistPositions(); }
 }
 // True once settings have been restored from storage on this cold start, OR the
 // popup has pushed fresh settings (whichever happens first). Until then the in-memory
@@ -202,6 +275,7 @@ function applyStoredTrack(t) {
   snapshot.reciterId = t.reciterId;
   snapshot.surahNum = String(t.surahNum);
   snapshot.isLive = !!t.isLive;
+  snapshot.stationId = t.stationId || null;
   snapshot.hasTrack = true;
   if (typeof t.reqId === 'number' && t.reqId > (snapshot.reqId || 0)) snapshot.reqId = t.reqId;
   reqCounter = Math.max(reqCounter, snapshot.reqId || 0);
@@ -221,14 +295,15 @@ function applyStoredTrack(t) {
 // Commands wait for it so they act on the user's real state, not the defaults.
 let hydrating = null;
 function rehydrate() {
-  if (!(chrome.storage && chrome.storage.local)) { settingsHydrated = true; return; }
+  if (!(chrome.storage && chrome.storage.local)) { settingsHydrated = true; positionsHydrated = true; return; }
   hydrating = new Promise((resolve) => {
-    chrome.storage.local.get([BG_STORE_KEY, TRACK_KEY], (res) => {
+    chrome.storage.local.get([BG_STORE_KEY, TRACK_KEY, POS_KEY], (res) => {
       // If the popup already pushed fresh settings while this read was in flight, those
       // are authoritative — don't clobber them with the older stored copy.
       if (!settingsHydrated) applyStoredSettings(res && res[BG_STORE_KEY]);
       settingsHydrated = true;
       applyStoredTrack(res && res[TRACK_KEY]);
+      applyStoredPositions(res && res[POS_KEY]);
       hydrating = null;
       resolve();
     });
@@ -369,39 +444,49 @@ function autoMeta(reciterId, surahNum) {
   };
 }
 
-function startPlay(reciterId, surahNum, reqId, meta) {
+// `resume`: a deliberate pick in the popup, which starts a long track at its
+// remembered position. Next/prev, auto-advance and playlist steps pass false and
+// always start at 0:00 — walking on through the Quran shouldn't skip ahead.
+function startPlay(reciterId, surahNum, reqId, meta, resume) {
+  rememberPosition();   // the track we're leaving, at its latest position
   sourceChangedSinceBoot = true;
   snapshot.reqId = nextReq(reqId);
   snapshot.reciterId = reciterId;
   snapshot.surahNum = String(surahNum);
   snapshot.status = 'loading';
-  snapshot.elapsed = 0; snapshot.duration = 0; snapshot.curAyahKey = null;
+  const resumeAt = resume ? resumePointFor(reciterId, surahNum) : 0;
+  snapshot.elapsed = resumeAt; snapshot.duration = 0; snapshot.curAyahKey = null;
+  snapshot.resumedAt = resumeAt;
   snapshot.isLive = false;
   snapshot.hasTrack = true; snapshot.restored = false; snapshot.errorKind = null;
   trackMeta = meta || autoMeta(reciterId, surahNum);
   persistSettings();
   persistTrack(true);
-  sendToOffscreen({ cmd: 'play', reciterId: snapshot.reciterId, surahNum: snapshot.surahNum, meta: trackMeta });
+  sendToOffscreen({ cmd: 'play', reciterId: snapshot.reciterId, surahNum: snapshot.surahNum, meta: trackMeta, resumeAt });
   broadcast();
 }
 
-// Start the continuous live Quran radio. It's a single endless source — no
-// playlist, no surah list, no auto-advance — so we leave playlist mode and just
-// hand the offscreen the radio command.
-function startRadio(reqId, meta) {
+// Start a live radio station. It's a single endless source — no playlist, no
+// surah list, no auto-advance — so we leave playlist mode and just hand the
+// offscreen the radio command.
+function startRadio(reqId, meta, stationId) {
+  rememberPosition();
   sourceChangedSinceBoot = true;
   clearPlaylist();
   snapshot.reqId = nextReq(reqId);
   snapshot.status = 'loading';
   snapshot.elapsed = 0; snapshot.duration = 0; snapshot.curAyahKey = null;
+  snapshot.resumedAt = 0;
   snapshot.isLive = true;
+  const cat = typeof self !== 'undefined' && self.QuranCatalog;
+  snapshot.stationId = cat ? cat.stationById(stationId).id : (stationId || 'cairo');
   snapshot.hasTrack = true; snapshot.restored = false; snapshot.errorKind = null;
   // meta = the popup's localized station name; the offscreen falls back to its
   // own built-in station strings when this is null.
   trackMeta = meta || null;
   persistSettings();
   persistTrack(true);
-  sendToOffscreen({ cmd: 'radio', meta: trackMeta });
+  sendToOffscreen({ cmd: 'radio', stationId: snapshot.stationId, meta: trackMeta });
   broadcast();
 }
 
@@ -410,7 +495,7 @@ function startRadio(reqId, meta) {
 // so a stray command can never start audio out of nowhere.
 function currentSource() {
   if (!snapshot.hasTrack) return null;
-  if (snapshot.isLive) return { isLive: true, meta: trackMeta };
+  if (snapshot.isLive) return { isLive: true, stationId: snapshot.stationId, meta: trackMeta };
   return { reciterId: snapshot.reciterId, surahNum: snapshot.surahNum, elapsed: snapshot.elapsed || 0, duration: snapshot.duration || 0, meta: trackMeta };
 }
 
@@ -627,10 +712,10 @@ function handleCommand(msg, sendResponse) {
     case 'play':
       ingestSettings(msg);
       clearPlaylist(); // a normal single recitation leaves playlist mode
-      startPlay(msg.reciterId, msg.surahNum, msg.reqId, msg.meta);
+      startPlay(msg.reciterId, msg.surahNum, msg.reqId, msg.meta, true);
       return;
     case 'radio':
-      startRadio(msg.reqId, msg.meta);
+      startRadio(msg.reqId, msg.meta, msg.stationId);
       return;
     case 'playPlaylist':
       ingestSettings(msg);
@@ -639,7 +724,7 @@ function handleCommand(msg, sendResponse) {
         playlistErrorSkips = 0;
         playlistIndex = Math.min(Math.max(0, msg.index || 0), playlist.length - 1);
         const it = playlist[playlistIndex];
-        startPlay(it.reciterId, it.surahNum, msg.reqId, it.title ? { title: it.title, artist: it.artist || '' } : undefined);
+        startPlay(it.reciterId, it.surahNum, msg.reqId, it.title ? { title: it.title, artist: it.artist || '' } : undefined, true);
       }
       return;
     case 'adoptPlaylist':
@@ -660,6 +745,8 @@ function handleCommand(msg, sendResponse) {
       // current source, unload it completely (not just pause — a paused element
       // would happily resume the deleted recording).
       const id = msg.uploadId;
+      Object.keys(positions).forEach((k) => { if (k.indexOf(id + ':') === 0) { delete positions[k]; positionsDirty = true; } });
+      persistPositions();
       if (playlist) {
         const keep = [];
         let newIndex = -1;
@@ -698,6 +785,15 @@ function handleCommand(msg, sendResponse) {
       if (!advancePlaylist(dir)) startPlay(base.reciterId, adjacentSurahNum(dir, base), msg.reqId);
       return;
     }
+    case 'startOver':
+      // "Start over" on the popup's resumed-at toast: back to 0:00, and forget the
+      // remembered spot so the next pick starts from the top too.
+      if (!snapshot.hasTrack || snapshot.isLive) return;
+      forgetPosition(snapshot.reciterId, snapshot.surahNum);
+      snapshot.resumedAt = 0; snapshot.elapsed = 0;
+      sendToOffscreen({ cmd: 'restart', source: { ...currentSource(), elapsed: 0 } });
+      broadcast();
+      return;
     case 'toggle':
     case 'pause':
     case 'resume':

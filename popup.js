@@ -440,13 +440,22 @@ const VERSE_LANGS = [
   { name: 'Arabic', rtl: true, tid: null, code: 'ar' },
   { name: 'English', rtl: false, tid: 20, code: 'en' },
   { name: 'Urdu', rtl: true, tid: 234, code: 'ur' },
-  { name: 'French', rtl: false, tid: 31, code: 'fr' }
+  { name: 'French', rtl: false, tid: 31, code: 'fr' },
+  // Translation-only languages (the UI itself stays in the four app languages).
+  // Quran.com translation ids, each checked against the verses endpoint.
+  { name: 'Indonesian', rtl: false, tid: 33, code: 'id' },    // Ministry of Religious Affairs
+  { name: 'Turkish', rtl: false, tid: 77, code: 'tr' },       // Diyanet
+  { name: 'Bengali', rtl: false, tid: 161, code: 'bn' },      // Taisirul Quran
+  { name: 'Malay', rtl: false, tid: 39, code: 'ms' },         // Abdullah Muhammad Basmeih
+  { name: 'Spanish', rtl: false, tid: 83, code: 'es' },       // Isa Garcia
+  { name: 'German', rtl: false, tid: 27, code: 'de' },        // Bubenheim & Elyas
+  { name: 'Russian', rtl: false, tid: 45, code: 'ru' }        // Elmir Kuliev
 ];
 // BCP-47 code per app language, for <html lang> (screen-reader voice selection).
 const APP_LANG_CODES = { English: 'en', Arabic: 'ar', Urdu: 'ur', French: 'fr' };
 const verseLangByName = (n) => VERSE_LANGS.find((l) => l.name === n) || VERSE_LANGS[0];
 
-const sleepDefs = [['Off', 0, 'Off'], ['10 minutes', 10, 'm10'], ['20 minutes', 20, 'm20'], ['30 minutes', 30, 'm30'], ['45 minutes', 45, 'm45'], ['End of surah', -1, 'endSurah']];
+const sleepDefs = [['Off', 0, 'Off'], ['10 minutes', 10, 'm10'], ['20 minutes', 20, 'm20'], ['30 minutes', 30, 'm30'], ['45 minutes', 45, 'm45'], ['1 hour', 60, 'm60'], ['1.5 hours', 90, 'm90'], ['End of surah', -1, 'endSurah']];
 const waveHeights = [12, 20, 30, 18, 26, 14, 24, 30, 16, 22, 28, 12, 18, 26, 30, 20, 14, 24, 16, 28, 22, 12, 26, 18, 30, 14, 20, 24, 16, 28, 12, 22];
 
 // Full 114-surah list bundled so surah names work OFFLINE / before the
@@ -574,7 +583,7 @@ const chapterByNum = (num) => chapters.find((c) => c.num === String(num));
 /* ----------------------------------------------------------------------------
  * Persistence
  * -------------------------------------------------------------------------- */
-const PERSIST_KEYS = ['theme', 'accent', 'autoplay', 'showTranslation', 'verseLang', 'appLang', 'repeat', 'shuffle', 'playOrder', 'sleepMin', 'reciterId', 'surahNum', 'favorites', 'playlists', 'hasPlayed', 'lastRadio', 'recentReciters', 'recentSurahs', 'streakCelebrated', 'kahfDismissedOn', 'rateDone', 'rateSnoozedUntil', 'rateDismissCount'];
+const PERSIST_KEYS = ['theme', 'accent', 'autoplay', 'showTranslation', 'verseLang', 'appLang', 'repeat', 'shuffle', 'playOrder', 'sleepMin', 'reciterId', 'surahNum', 'favorites', 'playlists', 'hasPlayed', 'lastRadio', 'recentReciters', 'recentSurahs', 'streakCelebrated', 'kahfDismissedOn', 'rateDone', 'rateSnoozedUntil', 'rateDismissCount', 'stationId', 'lastSyncApplied'];
 const STORE_KEY = 'quranExtState';
 const hasChromeStore = typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local;
 function loadPersisted() {
@@ -584,9 +593,164 @@ function loadPersisted() {
   });
 }
 function savePersisted() {
+  writeLocalState();
+  scheduleSyncMirror();
+}
+function writeLocalState() {
   const slice = {}; PERSIST_KEYS.forEach((k) => { slice[k] = state[k]; });
   if (hasChromeStore) chrome.storage.local.set({ [STORE_KEY]: slice });
   else { try { localStorage.setItem(STORE_KEY, JSON.stringify(slice)); } catch (_) {} }
+}
+
+/* ----------------------------------------------------------------------------
+ * Cross-device sync — a chrome.storage.sync mirror of the roamable state
+ * (appearance, languages, playback preferences, the chosen radio station,
+ * favorites and playlists), so another computer signed into the same Chrome
+ * profile picks them up. chrome.storage.local stays the source of truth.
+ *   - Writes: after every save, only when the roamable content changed, at most
+ *     about once a second (leading + trailing), and never before boot has read
+ *     the mirror (an early save would clobber newer data from another machine).
+ *   - Newest wins: on boot, a mirror newer than the last one this machine
+ *     applied replaces the lists, so additions AND removals roam…
+ *   - …except the first time a machine meets a mirror while it already has its
+ *     own lists (two computers that both had playlists before sync existed):
+ *     then the two are merged, nothing is lost, and the merge is written back.
+ *   - Uploads can't roam (their audio lives in this computer's IndexedDB): their
+ *     entries stay out of the mirror and are kept locally when applying one.
+ *   - A sync item holds 8 KB at most, so entries are packed as "reciter:surah"
+ *     and the payload is split across numbered keys, each stamped with the write
+ *     time so a half-propagated set is ignored rather than misread.
+ * Any sync error (quota, sync off) just leaves the feature local-only.
+ * -------------------------------------------------------------------------- */
+const SYNC_META = 'qsync_meta', SYNC_PART = 'qsync_';
+const SYNC_PREFS = ['theme', 'accent', 'appLang', 'verseLang', 'showTranslation', 'autoplay', 'repeat', 'shuffle', 'stationId'];
+// Characters per part: even all-Arabic names (3 bytes each in UTF-8) plus JSON
+// escaping stay under the 8,192-byte item limit.
+const SYNC_PART_CHARS = 2000;
+const SYNC_MIN_GAP_MS = 1000;
+const hasChromeSync = typeof chrome !== 'undefined' && !!(chrome.storage && chrome.storage.sync);
+let syncReady = false;       // set once boot has read (and maybe applied) the mirror
+let syncTimer = null, syncWroteAt = 0;
+let lastSyncBody = '';       // JSON of the last mirrored content — skip no-op writes
+function packEntry(e) { return e && e.kind !== 'local' && e.reciterId != null && e.surahNum != null ? e.reciterId + ':' + e.surahNum : null; }
+function unpackEntry(s) { const m = /^(\d+):(\d+)$/.exec(String(s)); return m ? { kind: 'builtin', reciterId: Number(m[1]), surahNum: m[2] } : null; }
+function syncBody() {
+  const prefs = {}; SYNC_PREFS.forEach((k) => { prefs[k] = state[k]; });
+  return {
+    prefs,
+    fav: (state.favorites || []).map(packEntry).filter(Boolean),
+    pls: (state.playlists || []).map((p) => ({ id: p.id, n: p.name, e: (p.items || []).map(packEntry).filter(Boolean) }))
+  };
+}
+function scheduleSyncMirror() {
+  if (!hasChromeSync || !syncReady || syncTimer) return;
+  const wait = Math.max(0, SYNC_MIN_GAP_MS - (Date.now() - syncWroteAt));
+  if (!wait) { writeSyncMirror(); return; }
+  syncTimer = setTimeout(() => { syncTimer = null; writeSyncMirror(); }, wait);
+}
+function writeSyncMirror() {
+  const json = JSON.stringify(syncBody());
+  if (json === lastSyncBody) return;
+  lastSyncBody = json;
+  syncWroteAt = Date.now();
+  const t = syncWroteAt;
+  const items = {};
+  let n = 0;
+  for (let i = 0; i < json.length; i += SYNC_PART_CHARS) items[SYNC_PART + (n++)] = { t, d: json.slice(i, i + SYNC_PART_CHARS) };
+  items[SYNC_META] = { syncedAt: t, n };
+  state.lastSyncApplied = t;   // our own write is, by definition, applied here
+  writeLocalState();
+  try {
+    chrome.storage.sync.set(items, () => {
+      if (chrome.runtime && chrome.runtime.lastError) { lastSyncBody = ''; return; }   // try again on the next save
+      // Drop parts left over from an earlier, longer payload.
+      chrome.storage.sync.get(null, (all) => {
+        void (chrome.runtime && chrome.runtime.lastError);
+        const stale = Object.keys(all || {}).filter((k) => k.indexOf(SYNC_PART) === 0 && k !== SYNC_META && Number(k.slice(SYNC_PART.length)) >= n);
+        if (stale.length) chrome.storage.sync.remove(stale, () => { void (chrome.runtime && chrome.runtime.lastError); });
+      });
+    });
+  } catch (_) { lastSyncBody = ''; }
+}
+// The current mirror ({syncedAt, json, body}) or null if there is none / it is
+// incomplete (parts from different writes) / unreadable.
+function readSyncMirror() {
+  return new Promise((resolve) => {
+    if (!hasChromeSync) return resolve(null);
+    try {
+      chrome.storage.sync.get(null, (all) => {
+        void (chrome.runtime && chrome.runtime.lastError);
+        const meta = all && all[SYNC_META];
+        if (!meta || !(meta.n > 0)) return resolve(null);
+        let json = '';
+        for (let i = 0; i < meta.n; i++) {
+          const part = all[SYNC_PART + i];
+          if (!part || part.t !== meta.syncedAt || typeof part.d !== 'string') return resolve(null);
+          json += part.d;
+        }
+        try { resolve({ syncedAt: meta.syncedAt, json, body: JSON.parse(json) }); } catch (_) { resolve(null); }
+      });
+    } catch (_) { resolve(null); }
+  });
+}
+// Apply a mirror from another machine. Returns true when local state changed.
+function applySyncMirror(m) {
+  if (!m || !m.body || typeof m.body !== 'object') return false;
+  const firstContact = !state.lastSyncApplied;
+  if (!firstContact && !(m.syncedAt > state.lastSyncApplied)) return false;
+  const b = m.body;
+  const remoteFavs = (Array.isArray(b.fav) ? b.fav : []).map(unpackEntry).filter(Boolean);
+  const remotePls = (Array.isArray(b.pls) ? b.pls : []).filter((p) => p && p.id).map((p) => ({ id: String(p.id), name: String(p.n || ''), items: (Array.isArray(p.e) ? p.e : []).map(unpackEntry).filter(Boolean) }));
+  const localFavs = state.favorites || [], localPls = state.playlists || [];
+  const hadLists = localFavs.length > 0 || localPls.length > 0;
+  if (firstContact && hadLists) {
+    // Merge: the remote order first, then whatever only this machine had.
+    const favs = remoteFavs.slice();
+    localFavs.forEach((f) => { if (!favs.some((x) => sameEntry(x, f))) favs.push(f); });
+    state.favorites = favs;
+    const byId = {};
+    localPls.forEach((p) => { byId[p.id] = p; });
+    const merged = remotePls.map((p) => {
+      const mine = byId[p.id]; delete byId[p.id];
+      if (!mine) return p;
+      const items = p.items.slice();
+      (mine.items || []).forEach((e) => { if (!items.some((x) => sameEntry(x, e))) items.push(e); });
+      return { id: p.id, name: p.name || mine.name, items };
+    });
+    Object.keys(byId).forEach((id) => merged.push(byId[id]));
+    state.playlists = merged;
+    // This machine's preferences stay; the merged lists get written back.
+  } else {
+    if (b.prefs && typeof b.prefs === 'object') SYNC_PREFS.forEach((k) => { if (b.prefs[k] !== undefined) state[k] = b.prefs[k]; });
+    // Synced lists are authoritative; this machine's upload entries ride along.
+    state.favorites = remoteFavs.concat(localFavs.filter((f) => f && f.kind === 'local'));
+    const oldById = {};
+    localPls.forEach((p) => { oldById[p.id] = p; });
+    const next = remotePls.map((p) => {
+      const old = oldById[p.id]; delete oldById[p.id];
+      return { id: p.id, name: p.name, items: p.items.concat(old ? (old.items || []).filter((e) => e && e.kind === 'local') : []) };
+    });
+    // A playlist missing from a newer mirror was deleted elsewhere — drop it,
+    // unless it holds uploads only this machine has (they'd be orphaned).
+    Object.keys(oldById).forEach((id) => { const p = oldById[id]; if ((p.items || []).some((e) => e && e.kind === 'local')) next.push(p); });
+    state.playlists = next;
+    lastSyncBody = JSON.stringify(syncBody());   // in step with the mirror — no echo write
+  }
+  state.lastSyncApplied = m.syncedAt;
+  return true;
+}
+// Boot step: adopt a newer mirror, then allow writes. When nothing was applied
+// but this machine's content differs from the mirror (a write lost when the
+// popup closed, or no mirror yet), write it now.
+async function bootSync() {
+  if (!hasChromeSync) return;
+  const m = await readSyncMirror();
+  const applied = applySyncMirror(m);
+  syncReady = true;
+  if (applied) { savePersisted(); return; }
+  const mine = JSON.stringify(syncBody());
+  if (m && m.json === mine) lastSyncBody = mine;
+  else scheduleSyncMirror();
 }
 
 /* ----------------------------------------------------------------------------
@@ -670,13 +834,23 @@ const state = {
   // The local day ('YYYY-MM-DD') on which the Friday Al-Kahf card was dismissed,
   // so a dismissal hides it for THAT Friday only and it returns the next week.
   kahfDismissedOn: '',
-  // Rate-us card lifecycle (see rateCardEligible): done forever once rated,
-  // first dismissal snoozes 30 days, second dismissal retires it for good.
+  // Rate-us card lifecycle (see rateCardEligible): done forever once rated;
+  // each dismissal snoozes it 14 days, the fifth retires it for good.
   rateDone: false, rateSnoozedUntil: 0, rateDismissCount: 0,
+  // The live radio station last chosen (catalog.js STATIONS id). Persisted, so
+  // the radio card and the next radio start pick up the user's station.
+  stationId: 'cairo',
+  // syncedAt of the newest chrome.storage.sync mirror this machine has applied
+  // or written (see the Cross-device sync section). 0 = never synced here.
+  lastSyncApplied: 0,
+  // reqId of the play whose "Resumed at m:ss" toast was already shown, so the
+  // ~4/s snapshots of that same track don't repeat it. Transient.
+  resumeToastReq: 0,
   toast: '',
   // Optional undo callback rendered as an inline "Undo" action on the toast
-  // (reversible removals). Transient — never persisted.
-  toastUndo: null
+  // (reversible removals). Transient — never persisted. toastAction overrides the
+  // action's word ("Start over" on the resumed-at toast).
+  toastUndo: null, toastAction: ''
 };
 let toastTimer = null;
 
@@ -734,6 +908,12 @@ function applySnapshot(s) {
   // echoing a settings push at boot). It carries no playback truth — applying it
   // would overwrite the popup's persisted last-played reciter/surah with defaults.
   if (s.status === 'idle' && !s.playing) return;
+  // A long track the background started at its remembered position: say so once
+  // (per start), with a one-tap way back to 0:00.
+  if (s.resumedAt > 0 && s.reqId === lastReqId && state.resumeToastReq !== s.reqId) {
+    state.resumeToastReq = s.reqId;
+    flashAction(L().resumedAt(fmt(s.resumedAt)), L().startOver, () => sendCmd('startOver'));
+  }
   // Mirror what plays next (for the player's "Up next" chip) and patch in place
   // when it changes — including settings-only broadcasts (shuffle/repeat flips).
   const upNextChanged = ((s.upNext && s.upNext.title) || '') !== ((state.upNext && state.upNext.title) || '');
@@ -756,6 +936,10 @@ function applySnapshot(s) {
   state.curAyahKey = s.curAyahKey;
   const liveChanged = !!s.isLive !== !!state.isLive;
   state.isLive = !!s.isLive;
+  // Which station is on air (the station name is built into the player, the home
+  // card and the mini bar, so a change rebuilds them like a live/local flip).
+  const stationChanged = state.isLive && !!s.stationId && s.stationId !== state.stationId;
+  if (stationChanged) { state.stationId = s.stationId; savePersisted(); }
   // lastRadio (drives the home "Last Played" card) must track the live source. If the
   // background switched off the radio to a reciter, clear it — otherwise the home card
   // keeps rendering as the radio while a reciter is actually playing.
@@ -773,7 +957,7 @@ function applySnapshot(s) {
   const firstPlay = !state.hasPlayed && (s.playing || s.status === 'ready' || s.status === 'loading');
   if (firstPlay) state.hasPlayed = true;
   const miniFlip = miniPlayerVisible() && (liveChanged || localChanged || firstPlay || (!refs.miniBtn && state.hasPlayed));
-  if (((liveChanged || localChanged) && (state.screen === 'player' || state.screen === 'home')) || miniFlip) { buildScreen(); return; }
+  if (((liveChanged || localChanged || stationChanged) && (state.screen === 'player' || state.screen === 'home' || state.screen === 'radio')) || miniFlip || (stationChanged && miniPlayerVisible())) { buildScreen(); return; }
 
   // Verses only exist for built-in reciter+surah; uploads have no surah to fetch.
   if ((surahChanged || reciterChanged)) { if (!isLocalId(state.reciterId)) ensureVerses(); savePersisted(); }
@@ -807,7 +991,9 @@ function reciterName() { return reciterLabel(reciterById(state.reciterId)); }
 function reciterInitials() { return reciterInitialsFor(reciterById(state.reciterId)); }
 function chapterName(ch) { return state.appLang === 'Arabic' ? (ch.arabic || ch.name) : ch.name; }
 function surahName() { const c = chapterByNum(state.surahNum); return c ? chapterName(c) : ''; }
-function stripHtml(s) { return String(s).replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').trim(); }
+// Footnote markers (<sup foot_note=…>1</sup>, in ~30% of English/French verses)
+// go with their digits — stripping only the tags left "Alif, Lām, Meem.1".
+function stripHtml(s) { return String(s).replace(/<sup\b[^>]*>[\s\S]*?<\/sup>/gi, '').replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').replace(/ {2,}/g, ' ').trim(); }
 // 12 s cap: a hung request must end the chapters/verses loading states instead of
 // leaving them spinning forever.
 async function fetchJSON(u) {
@@ -846,12 +1032,15 @@ function flash(msg) { showToast(msg, null); }
 // entry, a whole playlist) so they're one tap instead of a confirm sheet, and a
 // mistaken tap is recoverable. Undo toasts linger longer than plain ones.
 function flashUndo(msg, onUndo) { showToast(msg, onUndo); }
-function showToast(msg, onUndo) {
+// Same toast with a different action word (e.g. "Start over").
+function flashAction(msg, label, fn) { showToast(msg, fn, label); }
+function showToast(msg, onUndo, actionLabel) {
   state.toast = msg;
   state.toastUndo = onUndo || null;
+  state.toastAction = onUndo ? (actionLabel || '') : '';
   patchToast();
   if (toastTimer) clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { state.toast = ''; state.toastUndo = null; patchToast(); }, onUndo ? 5200 : 2200);
+  toastTimer = setTimeout(() => { state.toast = ''; state.toastUndo = null; state.toastAction = ''; patchToast(); }, onUndo ? 5200 : 2200);
 }
 
 // Small DOM builder.
@@ -1031,7 +1220,7 @@ function makeToggle(on, onClick, label) {
 // Rough navigation depth per screen, so the screen-change animation can tell whether
 // we're going "deeper" (slide in from the right) or "back" (slide in from the left).
 // home is the root; the player/pickers/detail screens sit deeper than the lists.
-const SCREEN_DEPTH = { home: 0, browse: 1, surahs: 1, playlists: 1, telawat: 1, settings: 1, favorites: 2, playlistDetail: 2, pickSurah: 2, pickReciter: 2, player: 3 };
+const SCREEN_DEPTH = { home: 0, browse: 1, surahs: 1, playlists: 1, telawat: 1, settings: 1, radio: 1, favorites: 2, playlistDetail: 2, pickSurah: 2, pickReciter: 2, player: 3 };
 function go(screen, extra) {
   if (screen !== state.screen) {
     state.prevScreen = state.screen;
@@ -1052,7 +1241,7 @@ function go(screen, extra) {
 // back to home. (browse is a reasonable default for the search-then-play flow.)
 function playerBackTarget() {
   const p = state.prevScreen;
-  return (p === 'home' || p === 'favorites' || p === 'playlists' || p === 'playlistDetail' || p === 'surahs' || p === 'browse' || p === 'telawat') ? p : 'home';
+  return (p === 'home' || p === 'favorites' || p === 'playlists' || p === 'playlistDetail' || p === 'surahs' || p === 'browse' || p === 'telawat' || p === 'radio') ? p : 'home';
 }
 
 // The background owns auto-advance/repeat/shuffle (it stays alive when the popup
@@ -1149,15 +1338,42 @@ function goPickReciter(surahNum) {
   state.pickReciterSearch = '';
   go('pickReciter');
 }
-// Start the live Quran radio (Cairo). It's a continuous stream — no surah/reciter,
-// no seek, no auto-advance — handled entirely by the background's radio path.
-function playRadio() {
+/* ----------------------------------------------------------------------------
+ * Live radio stations (the list lives in catalog.js, shared with the background
+ * and the offscreen document). A station either borrows a reciter's localized
+ * name (24/7 reciter streams) or carries its own names.
+ * -------------------------------------------------------------------------- */
+const HAS_CATALOG = typeof QuranCatalog !== 'undefined' && !!QuranCatalog.STATIONS;
+const STATIONS = HAS_CATALOG ? QuranCatalog.STATIONS : [{ id: 'cairo', group: 'stations', names: {} }];
+function stationById(id) { return HAS_CATALOG ? QuranCatalog.stationById(id) : STATIONS[0]; }
+function currentStation() { return stationById(state.stationId); }
+function stationLabel(st) {
+  st = st || currentStation();
+  if (st.reciter != null && reciterExistsId(st.reciter)) return reciterLabel(reciterById(st.reciter));
+  const key = ({ Arabic: 'ar', Urdu: 'ur', French: 'fr' })[state.appLang] || 'en';
+  return (st.names && (st.names[key] || st.names.en)) || L().radioTitle;
+}
+// The station `dir` steps away in list order (wrapping) — the player's prev/next.
+function adjacentStation(dir) {
+  const i = Math.max(0, STATIONS.findIndex((s) => s.id === currentStation().id));
+  return STATIONS[(i + dir + STATIONS.length) % STATIONS.length];
+}
+
+// Start a live radio station (the last one chosen by default). It's a continuous
+// stream — no surah/reciter, no seek, no auto-advance — handled entirely by the
+// background's radio path. (Also wired straight to onClick handlers, so a
+// non-string argument — the click event — means "the current station".)
+function playRadio(stationId) {
+  const st = stationById(typeof stationId === 'string' ? stationId : state.stationId);
+  // Picking the station that's already on air just opens the player.
+  if (state.isLive && state.stationId === st.id && (state.playing || state.status === 'loading')) { go('player'); return; }
+  state.stationId = st.id;
   state.elapsed = 0; state.duration = 0; state.curAyahKey = null; state.playing = true;
   state.status = 'loading'; state.isLive = true; state.lastRadio = true; state.hasPlayed = true;
   savePersisted();
   // Station name + "live broadcast" line for the OS media controls, in the app's
   // language — so the widget names WHICH station is live, not just "live".
-  sendSourceCmd('radio', { meta: { title: L().radioTitle, artist: L().radioSub } });
+  sendSourceCmd('radio', { stationId: st.id, meta: { title: stationLabel(st), artist: L().radioSub } });
   go('player');
 }
 // Tapping the "Last Played" / "Quick start" card: open the player AND start/resume
@@ -1243,7 +1459,7 @@ function miniPlayerBar() {
   bar.appendChild(av);
 
   const mid = el('div', 'flex:1;min-width:0;');
-  const title = state.isLive ? t.radioTitle : (isLocal ? (localU ? localU.name : t.myTelawat) : reciterName());
+  const title = state.isLive ? stationLabel() : (isLocal ? (localU ? localU.name : t.myTelawat) : reciterName());
   const sub = state.isLive ? t.radioSub : (isLocal ? t.myTelawat : L().surahLabel(surahName()));
   const titleEl = el('div', `font-size:13.5px;font-weight:600;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: title });
   const subEl = el('div', `font-size:11.5px;color:${c.sub};margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: sub });
@@ -1795,7 +2011,7 @@ function appRoot() { return document.getElementById('app'); }
  * to the select bar. Detail screens light up their parent tab (e.g. a playlist's
  * detail keeps Playlists active), so you always know where you are.
  * -------------------------------------------------------------------------- */
-const TAB_OF_SCREEN = { home: 'home', browse: 'browse', surahs: 'browse', playlists: 'playlists', playlistDetail: 'playlists', favorites: 'playlists', telawat: 'telawat', settings: 'none' };
+const TAB_OF_SCREEN = { home: 'home', browse: 'browse', surahs: 'browse', playlists: 'playlists', playlistDetail: 'playlists', favorites: 'playlists', telawat: 'telawat', settings: 'none', radio: 'home' };
 function tabBarVisible() { return !state.selectMode && TAB_OF_SCREEN[state.screen] !== undefined; }
 function tabBarNode() {
   const c = T(), t = L();
@@ -1863,6 +2079,7 @@ function buildScreen() {
   else if (state.screen === 'playlistDetail') node = playlistDetailScreen();
   else if (state.screen === 'telawat') node = telawatScreen();
   else if (state.screen === 'settings') node = settingsScreen();
+  else if (state.screen === 'radio') node = radioScreen();
   else node = homeScreen();
   app.appendChild(node);
 
@@ -1964,7 +2181,7 @@ function surahRowNode(ch, onPlay, addEntry, unavailable) {
   return row;
 }
 
-// Card for the live Quran radio (Cairo). Red broadcast avatar + station name + a
+// Card for the live radio (the last station chosen). Red broadcast avatar + station name + a
 // pulsing "live" dot. Reused both as a standalone home entry and as the "Last
 // Played" card when the radio was the last thing played. `opts.lastPlayed` tints it
 // like the last-played card; the NEW badge always sits inline with the title.
@@ -1977,7 +2194,7 @@ function radioCardNode(opts) {
   const pad = o.lastPlayed ? 14 : 12, rad = o.lastPlayed ? 18 : 16;
   // As the hero it carries hero elevation; as the discovery card it sits a level
   // lower than the Last Played hero, so home has ONE clear loudest element.
-  const card = el('div', `position:relative;overflow:hidden;display:flex;align-items:center;gap:12px;padding:${pad}px;border-radius:${rad}px;background:${bg};border:1px solid ${c.line2};box-shadow:${cardShadow(o.lastPlayed ? 1.2 : 0.6)};cursor:pointer;`, { onClick: o.lastPlayed ? openLastPlayed : playRadio });
+  const card = el('div', `position:relative;overflow:hidden;display:flex;align-items:center;gap:12px;padding:${pad}px;border-radius:${rad}px;background:${bg};border:1px solid ${c.line2};box-shadow:${cardShadow(o.lastPlayed ? 1.2 : 0.6)};cursor:pointer;`, { onClick: o.lastPlayed ? openLastPlayed : () => playRadio() });
   card.classList.add('hoverable');
   // As the hero (last-played) card it carries the same corner ornament as the
   // recitation hero, tinted the radio's broadcast red.
@@ -1987,7 +2204,7 @@ function radioCardNode(opts) {
   // Title line (the NEW badge was retired once the radio stopped being new —
   // the pulsing live dot below already marks it as special).
   const titleRow = el('div', 'display:flex;align-items:center;gap:8px;min-width:0;');
-  titleRow.appendChild(el('div', `font-size:13.5px;font-weight:600;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;`, { text: t.radioTitle }));
+  titleRow.appendChild(el('div', `font-size:13.5px;font-weight:600;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;`, { text: stationLabel() }));
   mid.appendChild(titleRow);
   // Sub line: a pulsing red dot + "Live broadcast" (small).
   const subRow = el('div', 'display:flex;align-items:center;gap:6px;margin-top:3px;');
@@ -1997,7 +2214,7 @@ function radioCardNode(opts) {
   // Button: as the last-played card it toggles play/pause in place (does NOT open
   // the player); as the standalone discovery card it just starts the stream.
   const btn = el('div', `width:40px;height:40px;border-radius:50%;background:${c.accent};display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer;box-shadow:0 4px 12px -3px ${c.glow};`,
-    o.lastPlayed ? { onClick: toggleLastPlayed } : { onClick: playRadio });
+    o.lastPlayed ? { onClick: toggleLastPlayed } : { onClick: () => playRadio() });
   btn.classList.add('hoverable');
   // The last-played card's button reflects live play/pause state (via renderHomeBtn);
   // the standalone discovery card's button is always a static "play" to start radio.
@@ -2005,6 +2222,48 @@ function radioCardNode(opts) {
   else { btn.appendChild(svg(ICON.playWhite(16))); btn.setAttribute('aria-label', t.aPlay); }
   card.appendChild(av); card.appendChild(mid); card.appendChild(btn);
   return card;
+}
+
+// The station list: broadcast stations, 24/7 reciter streams, then tafsir and
+// translation. Opened from home's Radio tile and the live player's chip; a tap
+// plays the station and opens the player.
+const STATION_GROUPS = [['stations', 'radioGroupStations'], ['reciters', 'radioGroupReciters'], ['tafsir', 'radioGroupTafsir']];
+function radioScreen() {
+  const t = L();
+  const root = el('div', 'display:flex;flex-direction:column;min-height:0;height:100%;');
+  root.appendChild(headerSimple(t.radioSection, () => go('home')));
+  const scroll = el('div', 'flex:1;overflow-y:auto;padding:4px 18px 12px;'); scroll.className = 'qscroll qfademask qstagger';
+  STATION_GROUPS.forEach(([group, key], gi) => {
+    const list = STATIONS.filter((s) => s.group === group);
+    if (!list.length) return;
+    scroll.appendChild(catHeading(t[key], gi ? '18px 0 6px' : '12px 0 6px'));
+    list.forEach((st) => scroll.appendChild(stationRowNode(st)));
+  });
+  root.appendChild(scroll);
+  return root;
+}
+function stationRowNode(st) {
+  const c = T(), t = L();
+  const onAir = state.isLive && currentStation().id === st.id;
+  const row = el('div', `display:flex;align-items:center;gap:12px;padding:9px 12px;margin-bottom:4px;border-radius:13px;cursor:pointer;background:${onAir ? c.accentSoft : 'transparent'};`, { onClick: () => playRadio(st.id) });
+  row.classList.add('hoverable', 'qrow');
+  // A reciter's stream wears that reciter's avatar art (with a small red live dot);
+  // other stations get the red broadcast tile the radio uses everywhere else.
+  let av;
+  if (st.reciter != null && reciterExistsId(st.reciter)) {
+    av = el('div', 'position:relative;flex:none;');
+    av.appendChild(avatarArtNode(reciterIndex(st.reciter), 38, 13, reciterInitialsFor(reciterById(st.reciter))));
+    av.appendChild(el('span', `position:absolute;bottom:-1px;inset-inline-end:-1px;width:11px;height:11px;border-radius:50%;background:#e0483b;border:2px solid ${c.bg};`));
+  } else {
+    av = el('div', 'width:38px;height:38px;border-radius:11px;background:#c0473c;display:flex;align-items:center;justify-content:center;color:#fff;flex:none;');
+    av.appendChild(svg(ICON.radio(19)));
+  }
+  row.appendChild(av);
+  row.appendChild(el('div', `flex:1;min-width:0;font-size:14.5px;font-weight:500;color:${c.text};`, { text: stationLabel(st) }));
+  const trail = el('div', `width:34px;height:34px;display:flex;align-items:center;justify-content:center;flex:none;color:${c.accent};`);
+  trail.appendChild(onAir ? nowPlayingGlyph() : svg(ICON.playFill(15)));
+  row.appendChild(trail);
+  return row;
 }
 
 // A single quick-action tile: an icon chip over a label, on a soft card. `tint` is
@@ -2025,7 +2284,7 @@ function quickTile(icon, label, onClick, tint) {
 function homeQuickActions() {
   const t = L();
   const row = el('div', 'display:flex;gap:10px;');
-  row.appendChild(quickTile(ICON.radio(20), t.radioSection, playRadio, '#c0473c'));
+  row.appendChild(quickTile(ICON.radio(20), t.radioSection, () => go('radio'), '#c0473c'));
   row.appendChild(quickTile(ICON.heart(20), t.favorites, () => go('favorites')));
   return row;
 }
@@ -2276,34 +2535,39 @@ function openStreakSheet() {
 }
 
 /* ----------------------------------------------------------------------------
- * Rate-us card — a quiet, inline nudge on home, engineered to never annoy:
- *   - only shown to genuinely engaged users (5+ counted listening days AND 2+
- *     hours total, from the streak log) — new users are never asked;
+ * Rate-us card — a quiet, inline nudge on home:
+ *   - shown once a listener is clearly engaged (3+ counted listening days AND
+ *     1+ hour total, from the streak log) — never on first launch;
  *   - a passive card, never a modal, never interrupts playback;
- *   - first dismissal snoozes it 30 days; the second retires it forever;
- *     rating retires it forever — max two impressions per lifetime;
+ *   - each dismissal snoozes it 14 days; it comes back up to 5 times in all,
+ *     and tapping Rate retires it for good;
  *   - one nudge at a time: skipped on Fridays while the Al-Kahf card shows.
  * The card fills a placeholder slot AFTER the listen log arrives (home builds
  * before the async fetch), via patchRateCard from refreshListenLog's callback.
  * -------------------------------------------------------------------------- */
-const RATE_MIN_DAYS = 5, RATE_MIN_SEC = 7200, RATE_SNOOZE_MS = 30 * 86400000;
+const RATE_MIN_DAYS = 3, RATE_MIN_SEC = 3600, RATE_SNOOZE_MS = 14 * 86400000, RATE_MAX_DISMISS = 5;
 function rateCardEligible() {
-  if (state.rateDone || (state.rateDismissCount || 0) >= 2) return false;
+  if (state.rateDone || (state.rateDismissCount || 0) >= RATE_MAX_DISMISS) return false;
   if (state.rateSnoozedUntil && Date.now() < state.rateSnoozedUntil) return false;
   if (!state.listenDays) return false;                      // log not loaded yet
   const counted = Object.keys(state.listenDays).filter((k) => state.listenDays[k] >= STREAK_GOAL_SEC).length;
   return counted >= RATE_MIN_DAYS && totalListenSec() >= RATE_MIN_SEC;
 }
-// The listing of whichever store this copy was installed from: the installed
-// manifest's update_url names it (Microsoft Edge Add-ons serves updates from
-// edge.microsoft.com). Defaults to the Chrome Web Store's reviews tab.
+// The Chrome Web Store listing's Reviews tab, by the PUBLISHED id. Building it
+// from chrome.runtime.id only worked in store installs: an unpacked or
+// side-loaded copy has a different id, and that link opened a dead store page.
+// The full canonical path (slug + id + /reviews) also skips a redirect.
+const CWS_ID = 'heagmjbabogideokhokpdlkdkbkdfffl';
+const CWS_REVIEWS_URL = 'https://chromewebstore.google.com/detail/quranify-quran-player-rec/' + CWS_ID + '/reviews';
+// Installed from Microsoft Edge Add-ons (its updates come from
+// edge.microsoft.com), the runtime id IS that store's id; anywhere else the
+// Chrome Web Store reviews page is the one to send people to.
 function storeReviewUrl() {
   const rt = (typeof chrome !== 'undefined' && chrome.runtime) || {};
-  const id = rt.id || '';
   let updateUrl = '';
   try { updateUrl = (rt.getManifest && rt.getManifest().update_url) || ''; } catch (_) {}
-  if (/(^|\.)edge\.microsoft\.com\//.test(updateUrl.replace(/^https?:\/\//, ''))) return 'https://microsoftedge.microsoft.com/addons/detail/' + id;
-  return 'https://chromewebstore.google.com/detail/' + id + '/reviews';
+  if (rt.id && /(^|\.)edge\.microsoft\.com\//.test(updateUrl.replace(/^https?:\/\//, ''))) return 'https://microsoftedge.microsoft.com/addons/detail/' + rt.id;
+  return CWS_REVIEWS_URL;
 }
 function openStoreReview() {
   const url = storeReviewUrl();
@@ -3244,18 +3508,23 @@ function playerScreen() {
     av = avatarArtNode(reciterIndex(state.reciterId), 92, 30, reciterInitials());
     av.style.boxShadow = `0 12px 32px -8px ${c.shadow}`;
   }
-  const title = state.isLive ? t.radioTitle : (isLocal ? (localU ? localU.name : t.myTelawat) : reciterName());
+  const title = state.isLive ? stationLabel() : (isLocal ? (localU ? localU.name : t.myTelawat) : reciterName());
   const subtitle = state.isLive ? t.radioSub : (isLocal ? t.myTelawat : L().surahLabel(surahName()));
   const rn = el('div', `font-size:${state.isLive ? 16 : 18}px;font-weight:700;color:${c.text};margin-top:10px;`, { text: title });
   // For a built-in reciter the surah line is a TAP TARGET: it opens the surah picker
-  // for this reciter, so the user can switch surahs without going Back. Live radio
-  // and local uploads have no surah list, so their line stays plain text.
+  // for this reciter, so the user can switch surahs without going Back. On the live
+  // radio the same chip opens the station list. Local uploads have neither, so
+  // their line stays plain text.
   const surahTappable = !state.isLive && !isLocal;
+  const chipCss = `display:inline-flex;align-items:center;gap:4px;margin-top:4px;padding:4px 12px;border-radius:20px;background:${c.chipBg};border:1px solid ${c.line2};font-size:13.5px;font-weight:600;color:${c.accentText};cursor:pointer;`;
   const sn = surahTappable
-    ? el('div', `display:inline-flex;align-items:center;gap:4px;margin-top:4px;padding:4px 12px;border-radius:20px;background:${c.chipBg};border:1px solid ${c.line2};font-size:13.5px;font-weight:600;color:${c.accentText};cursor:pointer;`, { onClick: () => goPickSurah(state.reciterId) })
-    : el('div', `font-size:14.5px;color:${c.sub};margin-top:2px;`, { text: subtitle });
+    ? el('div', chipCss, { onClick: () => goPickSurah(state.reciterId) })
+    : state.isLive
+      ? el('div', chipCss, { onClick: () => go('radio') })
+      : el('div', `font-size:14.5px;color:${c.sub};margin-top:2px;`, { text: subtitle });
   let snName = null;
   if (surahTappable) { snName = el('span', '', { text: surahName() }); sn.appendChild(snName); sn.appendChild(svg(ICON.chevDown(14))); }
+  else if (state.isLive) { sn.appendChild(el('span', '', { text: t.allStations })); sn.appendChild(svg(ICON.chevDown(14))); }
   // Wrap the avatar in a soft accent halo so the "now playing" art reads as the
   // clear focal point of the screen. The halo is a faint radial accent glow sized
   // a little larger than the avatar; av itself keeps its identity for in-place
@@ -3350,11 +3619,12 @@ function playerScreen() {
   const playBtn = el('div', `width:72px;height:72px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;box-shadow:0 10px 26px -6px ${c.glow}, 0 4px 12px -4px ${c.shadow};`, { onClick: togglePlay });
   const sf1 = el('div', `width:46px;height:46px;border-radius:50%;border:1.6px solid ${c.line2};display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.text};position:relative;`, { onClick: () => skip(15), title: t.aFwd15 }); sf1.classList.add('hoverable'); sf1.appendChild(svg(ICON.skipFwd)); sf1.appendChild(el('span', `position:absolute;font-size:8.5px;font-weight:700;color:${c.text};margin-top:2px;pointer-events:none;`, { text: '15', 'aria-hidden': 'true' }));
   const nextSurahBtn = el('div', `width:40px;height:40px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.sub};`, { onClick: () => gotoSurah(1), title: t.aNextSurah }); nextSurahBtn.classList.add('hoverable'); nextSurahBtn.appendChild(svg(ICON.nextTrack(22)));
-  // Live radio: only the play/pause (stop) button — no seek, skip, or surah nav.
+  // Live radio: play/pause with previous/next STATION either side — no seek or skip.
   // Local upload: a standalone file — keep seek/skip, but drop the surah next/prev
   // buttons (there's no surah list to walk).
   if (state.isLive) {
-    ctrls.appendChild(playBtn);
+    const stBtn = (dir, icon, label) => { const b = el('div', `width:46px;height:46px;border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.sub};`, { onClick: () => playRadio(adjacentStation(dir).id), title: label }); b.classList.add('hoverable'); b.appendChild(svg(icon)); return b; };
+    ctrls.appendChild(stBtn(-1, ICON.prevTrack(22), t.aPrevStation)); ctrls.appendChild(playBtn); ctrls.appendChild(stBtn(1, ICON.nextTrack(22), t.aNextStation));
   } else if (isLocal) {
     ctrls.appendChild(sb1); ctrls.appendChild(playBtn); ctrls.appendChild(sf1);
   } else {
@@ -3976,6 +4246,10 @@ function settingsScreen() {
   c4.appendChild(chipRow(t.verseLanguage, VERSE_LANGS.map((l) => l.name), state.verseLang, (n) => { state.verseLang = n; savePersisted(); reloadVerses(); flash(L().verseLangMsg(L().langNames[n] || n)); buildScreen(); }, VERSE_LANGS.map((l) => LANG_SELF_NAMES[l.name])));
   scroll.appendChild(c4);
 
+  // Where favorites/playlists/settings live: they roam with the Chrome profile
+  // (uploads are the exception — the My Telawat screen says so itself).
+  if (hasChromeSync) scroll.appendChild(el('div', `font-size:12.5px;color:${c.faint};line-height:1.5;margin:10px 4px 0;`, { text: t.syncNote }));
+
   // Support CTA lives at the BOTTOM now — settings come first, the ask comes after.
   scroll.appendChild(kofiButton('24px 0 6px'));
   scroll.appendChild(el('div', `text-align:center;font-size:12.5px;color:${c.label};margin-top:14px;`, { text: t.version }));
@@ -3995,7 +4269,7 @@ function patchToast() {
     // and drops the toast immediately (the removal is already applied, so undo
     // simply puts the thing back).
     node.appendChild(el('span', 'width:1px;align-self:stretch;background:rgba(255,255,255,0.28);flex:none;'));
-    node.appendChild(el('span', 'flex:none;font-weight:800;letter-spacing:0.2px;cursor:pointer;color:#fff;', { text: L().undo, onClick: () => {
+    node.appendChild(el('span', 'flex:none;font-weight:800;letter-spacing:0.2px;cursor:pointer;color:#fff;', { text: state.toastAction || L().undo, onClick: () => {
       const fn = state.toastUndo;
       state.toast = ''; state.toastUndo = null;
       if (toastTimer) clearTimeout(toastTimer);
@@ -4063,6 +4337,10 @@ document.addEventListener('keydown', (e) => {
   state.toast = ''; state.sleepOpen = false; state.search = '';
   state.volOpen = false; state.volDragging = false;
 
+  // Cross-device sync: adopt a newer mirror from another computer BEFORE the
+  // migrations below, so synced favorites/playlists get the same pruning.
+  await bootSync();
+
   // Load user uploads from IndexedDB, then migrate/prune favorites (drops local
   // favorites whose upload was deleted; upgrades legacy bare favorites).
   // Read the uploads ONCE, then migrate/prune favorites and playlists against that
@@ -4087,7 +4365,10 @@ document.addEventListener('keydown', (e) => {
     state.playing = snap.playing; state.elapsed = snap.elapsed || 0; state.duration = snap.duration || 0;
     state.curAyahKey = snap.curAyahKey; state.status = snap.status; state.errorKind = snap.errorKind || null;
     state.isLive = !!snap.isLive; state.lastRadio = !!snap.isLive;
+    if (snap.isLive && snap.stationId) state.stationId = snap.stationId;
     if (typeof snap.reqId === 'number') lastReqId = snap.reqId;
+    // Its resumed-at toast (if any) belonged to an earlier open of the popup.
+    if (typeof snap.reqId === 'number') state.resumeToastReq = snap.reqId;
     state.upNext = snap.upNext || null;
     state.hasPlayed = true;
     // A RESTORED snapshot (the background came back from storage after a long

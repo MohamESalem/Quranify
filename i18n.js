@@ -67,10 +67,10 @@ const I18N = {
     copyEmail: 'Copy email',
     version: APP_VERSION_LABEL,
     sleepOff: 'Sleep timer off', sleepStopped: 'Sleep timer: stopped', sleepSet: (l) => 'Sleep timer: ' + l,
-    sleepOpts: { Off: 'Off', m10: '10 minutes', m20: '20 minutes', m30: '30 minutes', m45: '45 minutes', endSurah: 'End of surah' },
+    sleepOpts: { Off: 'Off', m10: '10 minutes', m20: '20 minutes', m30: '30 minutes', m45: '45 minutes', m60: '1 hour', m90: '1.5 hours', endSurah: 'End of surah' },
     repeatOffMsg: 'Repeat off', repeatAllMsg: 'Repeat all', repeatOneMsg: 'Repeat one',
     shuffleOn: 'Shuffle on', shuffleOff: 'Shuffle off',
-    langNames: { English: 'English', Arabic: 'Arabic', Urdu: 'Urdu', French: 'French' },
+    langNames: { English: 'English', Arabic: 'Arabic', Urdu: 'Urdu', French: 'French', Indonesian: 'Indonesian', Turkish: 'Turkish', Bengali: 'Bengali', Malay: 'Malay', Spanish: 'Spanish', German: 'German', Russian: 'Russian' },
     verseLangMsg: (l) => 'Verse translation: ' + l, appLangMsg: (l) => 'App language: ' + l,
     favorites: 'Favorites', noFavorites: 'No favorites yet', noFavoritesSub: 'Tap the heart on any recitation to save it here.',
     playAll: 'Play all', favoriteCount: (n) => n === 1 ? '1 favorite' : n + ' favorites',
@@ -78,6 +78,10 @@ const I18N = {
     quickStart: 'Quick start', loadingAudio: 'Loading…', loadErrorTitle: 'Couldn’t load audio', loadErrorNote: 'Check your connection and try again.',
     retry: 'Retry', offlineMsg: 'Couldn’t reach the server, check your connection', seekWaitMsg: 'Hang on, still loading',
     radioTitle: 'Holy Quran Radio, Cairo', radioSub: 'Live broadcast', radioBadge: 'NEW', liveLabel: 'LIVE', radioSection: 'Live radio',
+    radioGroupStations: 'Radio stations', radioGroupReciters: 'Reciters, around the clock', radioGroupTafsir: 'Tafsir & translation',
+    allStations: 'All stations', aPrevStation: 'Previous station', aNextStation: 'Next station',
+    resumedAt: (t) => 'Resumed at ' + t, startOver: 'Start over',
+    syncNote: 'Favorites, playlists and settings follow your Chrome profile to your other computers.',
     // Friday Surah Al-Kahf card
     kahfBadge: 'Friday', kahfSub: 'It is Sunnah to read it every Friday', kahfHide: 'Hide for today',
     // Up-next chip + undo toasts
@@ -185,10 +189,10 @@ const I18N = {
     copyEmail: 'نسخ البريد الإلكتروني',
     version: APP_VERSION_LABEL,
     sleepOff: 'إيقاف المؤقت', sleepStopped: 'المؤقت: متوقف', sleepSet: (l) => 'مؤقت النوم: ' + l,
-    sleepOpts: { Off: 'إيقاف', m10: '١٠ دقائق', m20: '٢٠ دقيقة', m30: '٣٠ دقيقة', m45: '٤٥ دقيقة', endSurah: 'نهاية السورة' },
+    sleepOpts: { Off: 'إيقاف', m10: '١٠ دقائق', m20: '٢٠ دقيقة', m30: '٣٠ دقيقة', m45: '٤٥ دقيقة', m60: 'ساعة', m90: 'ساعة ونصف', endSurah: 'نهاية السورة' },
     repeatOffMsg: 'إيقاف التكرار', repeatAllMsg: 'تكرار الكل', repeatOneMsg: 'تكرار واحد',
     shuffleOn: 'العشوائي مفعّل', shuffleOff: 'العشوائي متوقف',
-    langNames: { English: 'الإنجليزية', Arabic: 'العربية', Urdu: 'الأردية', French: 'الفرنسية' },
+    langNames: { English: 'الإنجليزية', Arabic: 'العربية', Urdu: 'الأردية', French: 'الفرنسية', Indonesian: 'الإندونيسية', Turkish: 'التركية', Bengali: 'البنغالية', Malay: 'الملايوية', Spanish: 'الإسبانية', German: 'الألمانية', Russian: 'الروسية' },
     verseLangMsg: (l) => 'ترجمة الآيات: ' + l, appLangMsg: (l) => 'لغة التطبيق: ' + l,
     favorites: 'المفضّلة', noFavorites: 'لا توجد مفضّلة بعد', noFavoritesSub: 'اضغط على القلب في أي تلاوة لحفظها هنا.',
     playAll: 'تشغيل الكل', favoriteCount: (n) => n === 1 ? 'مفضّلة واحدة' : n + ' مفضّلة',
@@ -196,6 +200,10 @@ const I18N = {
     quickStart: 'بدء سريع', loadingAudio: 'جارٍ التحميل…', loadErrorTitle: 'تعذّر تحميل الصوت', loadErrorNote: 'تحقّق من اتصالك وحاول مجدداً.',
     retry: 'إعادة المحاولة', offlineMsg: 'تعذّر الوصول إلى الخادم، تحقّق من اتصالك', seekWaitMsg: 'لحظة، ما زال التحميل جارياً',
     radioTitle: 'إذاعة القرآن الكريم من القاهرة', radioSub: 'بث مباشر', radioBadge: 'جديد', liveLabel: 'مباشر', radioSection: 'البث المباشر',
+    radioGroupStations: 'الإذاعات', radioGroupReciters: 'قرّاء على مدار الساعة', radioGroupTafsir: 'التفسير والترجمة',
+    allStations: 'كل الإذاعات', aPrevStation: 'الإذاعة السابقة', aNextStation: 'الإذاعة التالية',
+    resumedAt: (t) => 'متابعة من ' + t, startOver: 'من البداية',
+    syncNote: 'المفضلة وقوائم التشغيل والإعدادات تنتقل مع حسابك في Chrome إلى أجهزتك الأخرى.',
     // بطاقة سورة الكهف يوم الجمعة
     kahfBadge: 'الجمعة', kahfSub: 'قراءتها من سنن يوم الجمعة', kahfHide: 'إخفاء لهذا اليوم',
     // شريحة «التالي» وتنبيه التراجع
@@ -303,10 +311,10 @@ const I18N = {
     copyEmail: 'ای میل کاپی کریں',
     version: APP_VERSION_LABEL,
     sleepOff: 'سلیپ ٹائمر بند', sleepStopped: 'سلیپ ٹائمر: رک گیا', sleepSet: (l) => 'سلیپ ٹائمر: ' + l,
-    sleepOpts: { Off: 'بند', m10: '10 منٹ', m20: '20 منٹ', m30: '30 منٹ', m45: '45 منٹ', endSurah: 'سورت کے اختتام پر' },
+    sleepOpts: { Off: 'بند', m10: '10 منٹ', m20: '20 منٹ', m30: '30 منٹ', m45: '45 منٹ', m60: '1 گھنٹہ', m90: 'ڈیڑھ گھنٹہ', endSurah: 'سورت کے اختتام پر' },
     repeatOffMsg: 'دہرانا بند', repeatAllMsg: 'سب دہرائیں', repeatOneMsg: 'ایک دہرائیں',
     shuffleOn: 'شفل آن', shuffleOff: 'شفل آف',
-    langNames: { English: 'انگریزی', Arabic: 'عربی', Urdu: 'اردو', French: 'فرانسیسی' },
+    langNames: { English: 'انگریزی', Arabic: 'عربی', Urdu: 'اردو', French: 'فرانسیسی', Indonesian: 'انڈونیشیائی', Turkish: 'ترکی', Bengali: 'بنگالی', Malay: 'مالے', Spanish: 'ہسپانوی', German: 'جرمن', Russian: 'روسی' },
     verseLangMsg: (l) => 'آیت کا ترجمہ: ' + l, appLangMsg: (l) => 'ایپ کی زبان: ' + l,
     favorites: 'پسندیدہ', noFavorites: 'ابھی کوئی پسندیدہ نہیں', noFavoritesSub: 'یہاں محفوظ کرنے کے لیے کسی بھی تلاوت پر دل دبائیں۔',
     playAll: 'سب چلائیں', favoriteCount: (n) => n === 1 ? '1 پسندیدہ' : n + ' پسندیدہ',
@@ -314,6 +322,10 @@ const I18N = {
     quickStart: 'فوری آغاز', loadingAudio: 'لوڈ ہو رہا ہے…', loadErrorTitle: 'آڈیو لوڈ نہیں ہو سکی', loadErrorNote: 'اپنا کنکشن چیک کریں اور دوبارہ کوشش کریں۔',
     retry: 'دوبارہ کوشش', offlineMsg: 'سرور تک رسائی نہیں، اپنا کنکشن چیک کریں', seekWaitMsg: 'ذرا ٹھہریں، ابھی لوڈ ہو رہا ہے',
     radioTitle: 'قرآن کریم ریڈیو، قاہرہ', radioSub: 'براہِ راست نشریات', radioBadge: 'نیا', liveLabel: 'براہِ راست', radioSection: 'براہِ راست ریڈیو',
+    radioGroupStations: 'ریڈیو اسٹیشن', radioGroupReciters: 'قراء، چوبیس گھنٹے', radioGroupTafsir: 'تفسیر اور ترجمہ',
+    allStations: 'تمام اسٹیشن', aPrevStation: 'پچھلا اسٹیشن', aNextStation: 'اگلا اسٹیشن',
+    resumedAt: (t) => t + ' سے جاری', startOver: 'شروع سے',
+    syncNote: 'پسندیدہ، پلے لسٹس اور ترتیبات آپ کے Chrome پروفائل کے ساتھ آپ کے دوسرے کمپیوٹرز پر بھی آ جاتی ہیں۔',
     // جمعہ کو سورۃ الکہف کا کارڈ
     kahfBadge: 'جمعہ', kahfSub: 'جمعہ کے دن اس کی تلاوت سنت ہے', kahfHide: 'آج کے لیے چھپائیں',
     // «اگلا» چپ اور واپس کریں ٹوسٹ
@@ -421,10 +433,10 @@ const I18N = {
     copyEmail: "Copier l'e-mail",
     version: APP_VERSION_LABEL,
     sleepOff: 'Minuteur désactivé', sleepStopped: 'Minuteur : arrêté', sleepSet: (l) => 'Minuteur : ' + l,
-    sleepOpts: { Off: 'Désactivé', m10: '10 minutes', m20: '20 minutes', m30: '30 minutes', m45: '45 minutes', endSurah: 'Fin de la sourate' },
+    sleepOpts: { Off: 'Désactivé', m10: '10 minutes', m20: '20 minutes', m30: '30 minutes', m45: '45 minutes', m60: '1 heure', m90: '1 h 30', endSurah: 'Fin de la sourate' },
     repeatOffMsg: 'Répétition désactivée', repeatAllMsg: 'Tout répéter', repeatOneMsg: 'Répéter un',
     shuffleOn: 'Aléatoire activé', shuffleOff: 'Aléatoire désactivé',
-    langNames: { English: 'Anglais', Arabic: 'Arabe', Urdu: 'Ourdou', French: 'Français' },
+    langNames: { English: 'Anglais', Arabic: 'Arabe', Urdu: 'Ourdou', French: 'Français', Indonesian: 'Indonésien', Turkish: 'Turc', Bengali: 'Bengali', Malay: 'Malais', Spanish: 'Espagnol', German: 'Allemand', Russian: 'Russe' },
     verseLangMsg: (l) => 'Traduction des versets : ' + l, appLangMsg: (l) => "Langue de l'app : " + l,
     favorites: 'Favoris', noFavorites: 'Aucun favori', noFavoritesSub: 'Touchez le cœur sur une récitation pour l’enregistrer ici.',
     playAll: 'Tout lire', favoriteCount: (n) => n === 1 ? '1 favori' : n + ' favoris',
@@ -432,6 +444,10 @@ const I18N = {
     quickStart: 'Démarrage rapide', loadingAudio: 'Chargement…', loadErrorTitle: 'Échec du chargement audio', loadErrorNote: 'Vérifiez votre connexion et réessayez.',
     retry: 'Réessayer', offlineMsg: 'Serveur inaccessible, vérifiez votre connexion', seekWaitMsg: 'Un instant, chargement en cours',
     radioTitle: 'Radio du Saint Coran, Le Caire', radioSub: 'Diffusion en direct', radioBadge: 'NOUVEAU', liveLabel: 'EN DIRECT', radioSection: 'Radio en direct',
+    radioGroupStations: 'Stations de radio', radioGroupReciters: 'Récitateurs en continu', radioGroupTafsir: 'Tafsir et traduction',
+    allStations: 'Toutes les stations', aPrevStation: 'Station précédente', aNextStation: 'Station suivante',
+    resumedAt: (t) => 'Reprise à ' + t, startOver: 'Recommencer',
+    syncNote: 'Favoris, playlists et réglages vous suivent sur vos autres ordinateurs via votre profil Chrome.',
     // Carte de la sourate Al-Kahf du vendredi
     kahfBadge: 'Vendredi', kahfSub: 'Sa lecture est une sounna du vendredi', kahfHide: 'Masquer pour aujourd’hui',
     // Puce « À suivre » et annulation
@@ -487,4 +503,4 @@ const I18N = {
 };
 
 const APP_LANGS = ['English', 'Arabic', 'Urdu', 'French'];
-const LANG_SELF_NAMES = { English: 'English', Arabic: 'العربية', Urdu: 'اردو', French: 'Français' };
+const LANG_SELF_NAMES = { English: 'English', Arabic: 'العربية', Urdu: 'اردو', French: 'Français', Indonesian: 'Bahasa Indonesia', Turkish: 'Türkçe', Bengali: 'বাংলা', Malay: 'Bahasa Melayu', Spanish: 'Español', German: 'Deutsch', Russian: 'Русский' };

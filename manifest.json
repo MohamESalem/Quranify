@@ -42,7 +42,7 @@
     }
   },
   "content_security_policy": {
-    "extension_pages": "script-src 'self'; object-src 'self'; img-src 'self' data:; font-src 'self'; style-src 'self' 'unsafe-inline'; connect-src https://api.quran.com https://*.quranicaudio.com https://quran.yousefheiba.com; media-src https://*.quranicaudio.com https://quran.yousefheiba.com https://*.mp3quran.net blob:"
+    "extension_pages": "script-src 'self'; object-src 'self'; img-src 'self' data:; font-src 'self'; style-src 'self' 'unsafe-inline'; connect-src https://api.quran.com https://*.quranicaudio.com https://quran.yousefheiba.com; media-src https://*.quranicaudio.com https://quran.yousefheiba.com https://*.mp3quran.net https://backup.qurango.net https://*.radiojar.com http://*.radiojar.com blob:"
   },
   "permissions": ["storage", "unlimitedStorage", "offscreen", "alarms"]
 }

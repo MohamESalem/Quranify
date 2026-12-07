@@ -66,15 +66,20 @@ function setObjectUrl(url) {
 // Does the active element hold something resume/seek can act on?
 function hasLoadedSource() { return isLive || (!!audio.src && !audio.error); }
 
-// Cairo live Quran radio — a continuous MP3 stream (no metadata, no segments).
-const RADIO_URL = 'https://quran.yousefheiba.com/api/radio';
+// Live radio: the active station from the shared catalogue (catalog.js). Every
+// station is a continuous MP3 stream (no metadata, no segments). The fallback is
+// only for a document where catalog.js failed to load.
+const CATALOG = typeof QuranCatalog !== 'undefined' ? QuranCatalog : null;
+const FALLBACK_STATION = { id: 'cairo', url: 'https://quran.yousefheiba.com/api/radio', handoffMs: 100000, names: { en: 'Holy Quran Radio, Cairo', ar: 'إذاعة القرآن الكريم من القاهرة' } };
+function stationFor(id) { return CATALOG ? CATALOG.stationById(id || CATALOG.DEFAULT_STATION) : FALLBACK_STATION; }
+let station = stationFor(null);
 // Station display strings for the OS media controls, used when a radio command
 // arrives without display strings (e.g. replayed after a service-worker restart).
-// The popup normally passes its localized copy of the same station name.
-const RADIO_FALLBACK_META = {
-  title: 'إذاعة القرآن الكريم من القاهرة',
-  artist: 'Holy Quran Radio — Cairo'
-};
+// The popup normally passes its localized copy of the station name.
+function stationFallbackMeta() {
+  const n = station.names || {};
+  return { title: n.ar || n.en || 'Quranify', artist: n.en || '' };
+}
 
 /* ----------------------------------------------------------------------------
  * OS media controls (MediaSession). Chrome routes the keyboard's hardware
@@ -89,20 +94,59 @@ const hasMediaSession = typeof navigator !== 'undefined' && 'mediaSession' in na
 // {title, artist} display strings for the active source, localized by the popup
 // and forwarded by the background with each source command.
 let currentMeta = null;
+// The app icon as artwork. MediaSession only accepts http(s)/data/blob image URLs
+// (a chrome-extension:// URL is dropped with a console warning, leaving the OS
+// widget without art), and the CSP's connect-src doesn't allow fetching our own
+// files — so the icon is drawn onto a canvas once and handed over as a data URL.
+let artworkUrl = null;
+(function loadArtwork() {
+  if (!hasMediaSession || typeof Image === 'undefined' || typeof document.createElement !== 'function') return;
+  try {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const cv = document.createElement('canvas');
+        cv.width = cv.height = 128;
+        cv.getContext('2d').drawImage(img, 0, 0, 128, 128);
+        artworkUrl = cv.toDataURL('image/png');
+        if (audio.src) setMediaMetadata();   // something's already showing: add the art
+      } catch (_) {}
+    };
+    img.src = chrome.runtime.getURL('icons/icon128.png');
+  } catch (_) {}
+})();
 function setMediaMetadata() {
   if (!hasMediaSession) return;
   try {
-    const m = currentMeta || (isLive ? RADIO_FALLBACK_META : null) || { title: 'Quranify', artist: '' };
+    const m = currentMeta || (isLive ? stationFallbackMeta() : null) || { title: 'Quranify', artist: '' };
     navigator.mediaSession.metadata = new MediaMetadata({
       title: m.title || 'Quranify',
       artist: m.artist || '',
-      artwork: [{ src: chrome.runtime.getURL('icons/icon128.png'), sizes: '128x128', type: 'image/png' }]
+      artwork: artworkUrl ? [{ src: artworkUrl, sizes: '128x128', type: 'image/png' }] : []
     });
   } catch (_) {}
 }
 function setPlaybackState() {
   if (!hasMediaSession) return;
   try { navigator.mediaSession.playbackState = (!audio.paused && !audio.ended) ? 'playing' : (audio.src ? 'paused' : 'none'); } catch (_) {}
+}
+// Position + duration for the OS widget's progress bar and scrubber (Chrome's
+// global media controls, the Windows media overlay). Chrome advances the position
+// itself while playing, so discrete changes (play, pause, seek, new duration) are
+// pushed at once and the steady 'time' reports only every few seconds, to correct
+// drift. A live stream has no timeline: the position state is cleared.
+const POSITION_REFRESH_MS = 5000;
+let positionPushedAt = 0;
+function setPositionState(force) {
+  if (!hasMediaSession || typeof navigator.mediaSession.setPositionState !== 'function') return;
+  const now = Date.now();
+  if (!force && now - positionPushedAt < POSITION_REFRESH_MS) return;
+  positionPushedAt = now;
+  try {
+    const d = audio.duration;
+    if (isLive || !isFinite(d) || !(d > 0)) { navigator.mediaSession.setPositionState(); return; }
+    navigator.mediaSession.setPositionState({ duration: d, playbackRate: audio.playbackRate || 1, position: Math.max(0, Math.min(audio.currentTime || 0, d)) });
+  } catch (_) {}
 }
 // (Re)register the media-session action handlers for the current mode. Live has
 // no next/prev/seek — those handlers are removed so the OS widget doesn't offer
@@ -163,26 +207,31 @@ function resumeFromUser() {
 /* ----------------------------------------------------------------------------
  * Live radio connection management.
  *
- * The stream relay closes every connection after ~121 s (measured repeatedly), and
- * any long live connection can also drop on a network blip. Two layers handle it:
- *   1. Handoff: 100 s into each connection we open a second, muted element on a
- *      fresh connection; the moment it is actually playing we unmute it and drop
- *      the old one. The relay's cut never lands on the element you're hearing, so
- *      there's no silence — at most a jump of a few seconds to the live point.
- *   2. Reconnect: if the active connection still dies (relay down, blip), reopen
- *      it — immediately on a hard end/error, after a short debounce on soft
- *      stalls (which often recover by themselves) — with capped backoff.
+ * The Cairo stream relay closes every connection after ~121 s (measured
+ * repeatedly), and any long live connection can also drop on a network blip. Two
+ * layers handle it:
+ *   1. Handoff (stations with `handoffMs` only — the relay): that far into each
+ *      connection we open a second, muted element on a fresh connection; the
+ *      moment it is actually playing we unmute it and drop the old one. The
+ *      relay's cut never lands on the element you're hearing, so there's no
+ *      silence — at most a jump of a few seconds to the live point.
+ *   2. Reconnect: if the active connection still dies (relay down, blip, or an
+ *      HTTP 500 on connect, which the mp3quran servers answer to roughly one
+ *      attempt in three), reopen it — immediately on a hard end/error, after a
+ *      short debounce on soft stalls (which often recover by themselves) — with
+ *      capped backoff.
  * -------------------------------------------------------------------------- */
-const RADIO_HANDOFF_MS = 100000;   // swap well before the relay's ~121 s cut
 const HANDOFF_GIVEUP_MS = 15000;   // a standby that hasn't started by then is dropped
 let liveSeq = 0;
-function liveUrl() { const sep = RADIO_URL.indexOf('?') === -1 ? '?' : '&'; return RADIO_URL + sep + '_r=' + Date.now().toString(36) + '_' + (++liveSeq); }
+function liveUrl() { const u = station.url; const sep = u.indexOf('?') === -1 ? '?' : '&'; return u + sep + '_r=' + Date.now().toString(36) + '_' + (++liveSeq); }
 
 let handoffTimer = null;
 let standby = null;      // {el, openedAt, giveUp}
 function armHandoff(openedAt) {
   if (handoffTimer) clearTimeout(handoffTimer);
-  const wait = Math.max(5000, RADIO_HANDOFF_MS - (Date.now() - (openedAt || Date.now())));
+  handoffTimer = null;
+  if (!station.handoffMs) return;   // a direct stream keeps its connection
+  const wait = Math.max(5000, station.handoffMs - (Date.now() - (openedAt || Date.now())));
   handoffTimer = setTimeout(beginHandoff, wait);
 }
 function dropStandby() {
@@ -237,7 +286,10 @@ const SOFT_STALL_GRACE_MS = 6000;
 // Reassigning audio.src + load() fires its own 'emptied'/'stalled' events; this flag
 // stops those self-inflicted events from scheduling a redundant second reconnect.
 let radioReopening = false;
-const RADIO_MAX_RECONNECT = 6;     // ~ up to 20s of escalating retries before giving up
+// Up to ~20 s of escalating retries before giving up: 0 s, then 0.8 s, 1.2 s, …
+// capped at 3 s. Quick early retries matter because a refused connect (HTTP 500)
+// usually succeeds on the very next attempt.
+const RADIO_MAX_RECONNECT = 10;
 function cancelRadioReconnect() {
   if (radioReconnectTimer) { clearTimeout(radioReconnectTimer); radioReconnectTimer = null; }
   radioReconnectTries = 0;
@@ -279,7 +331,7 @@ function reconnectRadio(hard) {
   dropStandby();           // the reconnect replaces any half-open handoff
   radioReconnectTries += 1;
   radioReconnectHard = !!hard;
-  const backoff = Math.min(800 * radioReconnectTries, 5000);
+  const backoff = Math.min(400 * radioReconnectTries, 3000);
   const delay = radioReconnectTries === 1 ? (hard ? 0 : SOFT_STALL_GRACE_MS) : backoff;
   status = 'loading'; report('loading');
   radioReconnectTimer = setTimeout(() => {
@@ -291,12 +343,18 @@ function reconnectRadio(hard) {
 
 function report(evt) {
   setPlaybackState();   // keep the OS media widget's play/pause glyph in sync
+  setPositionState(evt !== 'time');
+  // While a new source is loading, the element still holds the PREVIOUS one (the
+  // API lookup comes first), so its time and duration describe the wrong track.
+  // Reporting them made the player show the old duration mid-load — and would
+  // file the old track's position under the new one (remembered positions).
+  const loadingNew = status === 'loading';
   chrome.runtime.sendMessage({
     to: 'bg', evt,
     snapshot: {
       playing: !audio.paused && !audio.ended,
-      elapsed: audio.currentTime || 0,
-      duration: isLive ? 0 : (isFinite(audio.duration) ? audio.duration : 0),
+      elapsed: loadingNew ? 0 : (audio.currentTime || 0),
+      duration: (isLive || loadingNew) ? 0 : (isFinite(audio.duration) ? audio.duration : 0),
       curAyahKey, status, isLive,
       errorKind: status === 'error' ? errorKind : null
     }
@@ -421,10 +479,11 @@ function beginLoad() {
   return ++loadToken;
 }
 
-// Play the continuous live radio stream. No API metadata, no per-ayah segments,
-// no seekable duration — just point the element at the stream and play.
-function loadRadio() {
+// Play a live radio station's continuous stream. No API metadata, no per-ayah
+// segments, no seekable duration — just point the element at the stream and play.
+function loadRadio(stationId) {
   beginLoad();
+  station = stationFor(stationId);
   status = 'loading'; curAyahKey = null; timings = []; isLive = true; setObjectUrl(null); report('loading');
   setMediaMetadata(); applyMediaActions();
   openLiveConnection();
@@ -474,10 +533,15 @@ function loadAndPlay(reciterId, surahNum, resumeAt) {
     setMediaMetadata(); applyMediaActions();
     try {
       const override = URL_OVERRIDES[reciterId];
+      // A surah Quran.com has no file for, which the same reciter's mp3quran.net
+      // set does have (catalog.js FILLS).
+      const fill = CATALOG && CATALOG.fillUrl ? CATALOG.fillUrl(reciterId, surahNum) : null;
       let src;
       if (override) {
         // Skip the API entirely — its audio_url is broken for this reciter.
         src = override(surahNum);
+      } else if (fill) {
+        src = fill;
       } else {
         const data = await fetchJSON(`https://api.quran.com/api/v4/chapter_recitations/${reciterId}/${surahNum}?segments=true`);
         if (tk !== loadToken) return;          // a newer source was requested
@@ -520,7 +584,7 @@ function loadAndPlay(reciterId, surahNum, resumeAt) {
 function loadFromSource(source, at) {
   if (!source) return false;
   if (source.meta) currentMeta = source.meta;
-  if (source.isLive) { loadRadio(); return true; }
+  if (source.isLive) { loadRadio(source.stationId); return true; }
   if (source.reciterId == null || source.surahNum == null) return false;
   loadAndPlay(source.reciterId, source.surahNum, at || 0);
   return true;
@@ -552,7 +616,7 @@ chrome.runtime.onMessage.addListener((msg) => {
   const src = msg.source || null;
   switch (msg.cmd) {
     case 'setVolume': break;   // volume already applied above; nothing else to do
-    case 'radio': loadRadio(); break;
+    case 'radio': loadRadio(msg.stationId); break;
     case 'play': loadAndPlay(msg.reciterId, msg.surahNum, msg.resumeAt || 0); break;
     // Deliberate pause/resume funnel through the shared user-intent helpers so
     // every path (popup UI, sleep timer, hardware keys, OS media widget) gets the
@@ -584,7 +648,12 @@ chrome.runtime.onMessage.addListener((msg) => {
         loadFromSource(src, msg.ratio * src.duration);
       }
       break;
-    case 'restart': audio.currentTime = 0; safePlay(); break;
+    // Back to 0:00 — repeat-one, and "Start over" after an automatic resume. A
+    // resume seek still waiting for metadata must not fire after this.
+    case 'restart':
+      if (hasLoadedSource() && !isLive) { pendingSeek = null; audio.currentTime = 0; safePlay(); }
+      else if (!hasLoadedSource() && src && !src.isLive) loadFromSource(src, 0);
+      break;
     case 'stop': stopAll(); break;
   }
 });

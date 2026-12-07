@@ -5,7 +5,9 @@
  * opens the sheets, and checks the behaviours fixed in the Nov 2026 checkup:
  * restored-snapshot boot, ⏭ carrying its source, "Play all" adopting the list,
  * catalogue gaps in the pickers, the home heading, icon churn, sleep mirroring,
- * error copy, search folding, fmtDur, ARIA wiring. */
+ * error copy, search folding, fmtDur, ARIA wiring — plus the Dec 2026 batch:
+ * radio stations, the resumed-at toast, cross-device sync, the rate card's
+ * schedule and link, verse-translation languages, footnote stripping. */
 'use strict';
 const vm = require('vm');
 const fs = require('fs');
@@ -59,10 +61,10 @@ function mk(tag) {
 }
 const walk = (n, fn) => { fn(n); (n.children || []).forEach((c) => walk(c, fn)); };
 
-function bootPopup({ snapshot = null } = {}) {
+function bootPopup({ snapshot = null, local = null, sync = undefined } = {}) {
   const appNode = mk('div');
   const sent = [];
-  const localData = {}, ls = {};
+  const localData = local ? JSON.parse(JSON.stringify(local)) : {}, ls = {};
   const document = {
     createElement: (t) => mk(t),
     getElementById: (id) => (id === 'app' ? appNode : null),
@@ -91,6 +93,20 @@ function bootPopup({ snapshot = null } = {}) {
       }
     }
   };
+  // chrome.storage.sync stub: an in-memory store with Chrome's 8 KB item limit.
+  if (sync !== undefined) {
+    const store = sync;
+    chrome.storage.sync = {
+      store,
+      get(keys, cb) { const out = {}; Object.keys(store).forEach((k) => { if (keys === null || keys === k || (Array.isArray(keys) && keys.includes(k))) out[k] = JSON.parse(JSON.stringify(store[k])); }); setImmediate(() => cb(out)); },
+      set(items, cb) {
+        const big = Object.keys(items).find((k) => Buffer.byteLength(k + JSON.stringify(items[k]), 'utf8') > 8192);
+        if (big) { chrome.runtime.lastError = { message: 'QUOTA_BYTES_PER_ITEM' }; setImmediate(() => { cb && cb(); chrome.runtime.lastError = undefined; }); return; }
+        Object.assign(store, JSON.parse(JSON.stringify(items))); setImmediate(() => cb && cb());
+      },
+      remove(keys, cb) { [].concat(keys).forEach((k) => delete store[k]); setImmediate(() => cb && cb()); }
+    };
+  }
   const sandbox = {
     document, chrome, console,
     setTimeout, clearTimeout, setInterval, clearInterval, setImmediate,
@@ -105,7 +121,7 @@ function bootPopup({ snapshot = null } = {}) {
   vm.createContext(sandbox);
   ['i18n.js', 'catalog.js', 'popup.js'].forEach((f) => vm.runInContext(fs.readFileSync(path.join(ROOT, f), 'utf8'), sandbox, { filename: f }));
   return {
-    sandbox, appNode, sent, ls, document,
+    sandbox, appNode, sent, ls, document, localData, chrome,
     js: (expr) => vm.runInContext(expr, sandbox),
     lastSent: (cmd) => sent.filter((m) => m.cmd === cmd).slice(-1)[0]
   };
@@ -124,7 +140,8 @@ process.on('unhandledRejection', (e) => { failures++; console.error('FAIL  unhan
   for (const lang of langs) for (const th of themes) {
     try {
       p.js(`state.appLang=${JSON.stringify(lang)}; state.theme=${JSON.stringify(th)};`);
-      for (const sc of ['home', 'browse', 'surahs', 'playlists', 'telawat', 'settings', 'player']) p.sandbox.go(sc);
+      for (const sc of ['home', 'browse', 'surahs', 'playlists', 'telawat', 'settings', 'radio', 'player']) p.sandbox.go(sc);
+      p.js("state.isLive=true; state.stationId='r-afasy'; go('player'); go('radio'); go('home'); state.lastRadio=true; state.hasPlayed=true; go('home'); go('browse'); state.isLive=false; state.lastRadio=false;");
       p.js("state.playlists=[{id:'p1',name:'x',items:[{kind:'builtin',reciterId:7,surahNum:'18'}]}]; go('playlistDetail',{openPlaylist:'p1'}); go('favorites');");
       p.sandbox.goPickSurah(7); p.sandbox.goPickReciter('1');
       p.js("go('player'); openSleepSheet(); closeSleepSheet(); openStreakSheet();");
@@ -192,12 +209,67 @@ process.on('unhandledRejection', (e) => { failures++; console.error('FAIL  unhan
   check('volume control is a slider', p.js('refs.volSlider.getAttribute("role")') === 'slider');
   check('toasts are a polite live region', p.js('refs.toast.getAttribute("aria-live")') === 'polite');
 
-  // The rate card sends people to the store the copy came from.
-  check('rate link: Chrome Web Store reviews by default', p.js('storeReviewUrl()') === 'https://chromewebstore.google.com/detail/testid/reviews');
+  // The rate card opens the published listing's Reviews tab — even from an
+  // unpacked copy, whose runtime id ('testid' here) isn't the store's.
+  const CWS = 'https://chromewebstore.google.com/detail/quranify-quran-player-rec/heagmjbabogideokhokpdlkdkbkdfffl/reviews';
+  check('rate link: the published Chrome Web Store reviews page', p.js('storeReviewUrl()') === CWS);
   p.js("chrome.runtime.getManifest = () => ({ update_url: 'https://edge.microsoft.com/extensionwebstorebase/v1/crx' });");
   check('rate link: Edge Add-ons when installed from Edge', p.js('storeReviewUrl()') === 'https://microsoftedge.microsoft.com/addons/detail/testid');
   p.js("chrome.runtime.getManifest = () => ({ update_url: 'https://clients2.google.com/service/update2/crx' });");
-  check('rate link: Chrome Web Store when installed from Chrome', /chromewebstore\.google\.com/.test(p.js('storeReviewUrl()')));
+  check('rate link: Chrome Web Store when installed from Chrome', p.js('storeReviewUrl()') === CWS);
+
+  // Rate card schedule: 3 counted days + 1 h, 14-day snoozes, 5 dismissals max.
+  const day = (n) => p.js(`streakDayKey(${n})`);
+  p.js(`state.rateDone=false; state.rateDismissCount=0; state.rateSnoozedUntil=0; state.listenDays={ '${day(0)}': 1300, '${day(-1)}': 1300, '${day(-2)}': 1100 };`);
+  check('rate card: shows after 3 listening days and an hour', p.js('rateCardEligible()') === true);
+  p.js(`state.listenDays={ '${day(0)}': 1300, '${day(-1)}': 1300 };`);
+  check('rate card: not after only 2 days', p.js('rateCardEligible()') === false);
+  p.js(`state.listenDays={ '${day(0)}': 600, '${day(-1)}': 600, '${day(-2)}': 600 };`);
+  check('rate card: not before an hour in total', p.js('rateCardEligible()') === false);
+  p.js(`state.listenDays={ '${day(0)}': 1300, '${day(-1)}': 1300, '${day(-2)}': 1100 }; state.rateDismissCount=4; state.rateSnoozedUntil=Date.now() + 13 * 86400000;`);
+  check('rate card: snoozed after a dismissal', p.js('rateCardEligible()') === false);
+  p.js('state.rateSnoozedUntil=Date.now() - 1;');
+  check('rate card: back after the snooze, even after 4 dismissals', p.js('rateCardEligible()') === true);
+  p.js('state.rateDismissCount=5;');
+  check('rate card: retired after the 5th dismissal', p.js('rateCardEligible()') === false);
+  p.js('state.rateDismissCount=0; state.rateDone=true;');
+  check('rate card: retired once rated', p.js('rateCardEligible()') === false);
+  p.js('state.rateDone=false; state.listenDays=null;');
+
+  // Radio stations.
+  p.js("state.appLang='English'; state.isLive=false; state.playing=false; state.status='idle'; playRadio('r-maher');");
+  const rs = p.lastSent('radio');
+  check('playRadio sends the station', !!rs && rs.stationId === 'r-maher' && p.js('state.stationId') === 'r-maher');
+  check('…named after its reciter for the OS media controls', rs.meta && rs.meta.title === p.js('reciterLabel(reciterById(159))'));
+  p.js("state.status='ready'; state.playing=true; go('player');");
+  p.sent.length = 0;
+  p.js("playRadio(adjacentStation(1).id);");
+  check('next station follows list order', p.lastSent('radio') && p.lastSent('radio').stationId === p.js("QuranCatalog.STATIONS[QuranCatalog.STATIONS.findIndex((s) => s.id === 'r-maher') + 1].id"));
+  p.sent.length = 0; p.js("state.isLive=true; state.playing=true; state.status='ready'; playRadio(state.stationId);");
+  check('picking the station already on air sends nothing', !p.lastSent('radio') && p.js('state.screen') === 'player');
+  p.js("state.stationId='cairo'; state.isLive=false; state.playing=false; state.status='idle';");
+  check('the Arabic station name comes from the catalogue', (p.js("state.appLang='Arabic'"), p.js("stationLabel(stationById('saudi'))") === 'إذاعة القرآن الكريم من السعودية'));
+  p.js("state.appLang='English';");
+  p.js("state.stationId='cairo'; applySnapshot({ reqId: 9000, status: 'ready', playing: true, isLive: true, stationId: 'tafsir', reciterId: 7, surahNum: '1' });");
+  check('a snapshot from another station updates the popup', p.js('state.stationId') === 'tafsir');
+
+  // The resumed-at toast: once per start, with Start over.
+  p.js("state.isLive=false; state.screen='player'; lastReqId = 9100; state.resumeToastReq = 0;");
+  p.js("applySnapshot({ reqId: 9100, status: 'loading', playing: false, reciterId: 2, surahNum: '2', resumedAt: 2397, isLive: false });");
+  check('a resumed start shows "Resumed at 39:57"', p.js('state.toast') === 'Resumed at 39:57' && p.js('state.toastAction') === 'Start over');
+  p.js("state.toast='';");
+  p.js("applySnapshot({ reqId: 9100, status: 'ready', playing: true, reciterId: 2, surahNum: '2', resumedAt: 2397, elapsed: 2398, duration: 7000, isLive: false });");
+  check('…only once per start', p.js('state.toast') === '');
+  p.sent.length = 0;
+  p.js("flashAction('x', 'Start over', () => sendCmd('startOver')); state.toastUndo();");
+  check('Start over asks the background to restart', !!p.lastSent('startOver'));
+
+  // Verse translations + footnotes.
+  const vl = p.js('VERSE_LANGS.map((l) => l.name)');
+  check('11 verse-translation languages', vl.length === 11);
+  check('…each named in every UI language', vl.every((n) => p.js(`LANG_SELF_NAMES[${JSON.stringify(n)}]`) && ['English', 'Arabic', 'Urdu', 'French'].every((u) => p.js(`I18N[${JSON.stringify(u)}].langNames[${JSON.stringify(n)}]`))));
+  check('footnote markers are dropped with their digits', p.js("stripHtml('Alif, Lām, Meem.<sup foot_note=195935>1</sup>')") === 'Alif, Lām, Meem.');
+  check('sleep timer offers 1 h and 1.5 h', p.js('sleepDefs.map((d) => d[1]).join()') === '0,10,20,30,45,60,90,-1');
 
   // Boot against a RESTORED snapshot (long pause: worker came back from storage).
   p = bootPopup({ snapshot: { reciterId: 159, surahNum: '19', status: 'ready', playing: false, elapsed: 125, duration: 600, restored: true, reqId: 5, volume: 0.8, sleepMin: 0, isLive: false } });
@@ -210,7 +282,53 @@ process.on('unhandledRejection', (e) => { failures++; console.error('FAIL  unhan
   await wait();
   check('a live (loaded) session still reopens the player', p.js('state.screen') === 'player');
 
+  // Cross-device sync.
+  const favA = [{ kind: 'builtin', reciterId: 7, surahNum: '18' }, { kind: 'local', uploadId: 'u_1' }];
+  p = bootPopup({ sync: {}, local: { quranExtState: { favorites: favA, playlists: [{ id: 'p1', name: 'Morning', items: [{ kind: 'builtin', reciterId: 3, surahNum: '36' }] }], theme: 'light', hasPlayed: true } } });
+  await wait(60);
+  let store = p.chrome.storage.sync.store;
+  check('sync: the first machine writes its mirror at boot', !!store.qsync_meta && store.qsync_meta.n >= 1);
+  check('sync: uploads never enter the mirror', !/u_1/.test(JSON.stringify(store)));
+  const mirror = JSON.parse(JSON.stringify(store));
+
+  // A second computer that already had its own lists: merged, not replaced.
+  p = bootPopup({ sync: JSON.parse(JSON.stringify(mirror)), local: { quranExtState: { favorites: [{ kind: 'builtin', reciterId: 10, surahNum: '1' }], playlists: [{ id: 'p9', name: 'Night', items: [] }], theme: 'dark' } } });
+  await wait(60);
+  check('sync: first contact merges favorites', p.js('state.favorites.map((f) => f.reciterId + ":" + f.surahNum).join()') === '7:18,10:1');
+  check('sync: first contact keeps both machines\' playlists', p.js('state.playlists.map((x) => x.id).join()') === 'p1,p9');
+  check('sync: …and this machine\'s own preferences', p.js('state.theme') === 'dark');
+  store = p.chrome.storage.sync.store;
+  check('sync: the merge is written back', /p9/.test(JSON.stringify(store)) && store.qsync_meta.syncedAt > mirror.qsync_meta.syncedAt);
+  const merged = JSON.parse(JSON.stringify(store));
+
+  // The first machine opens again: the newer mirror replaces its lists (removals roam).
+  p = bootPopup({ sync: JSON.parse(JSON.stringify(merged)), local: { quranExtState: { favorites: favA.concat([{ kind: 'builtin', reciterId: 99, surahNum: '1' }]), playlists: [{ id: 'p1', name: 'Morning', items: [] }], theme: 'light', lastSyncApplied: mirror.qsync_meta.syncedAt } } });
+  await wait(60);
+  check('sync: a newer mirror replaces the lists', p.js('state.favorites.filter((f) => f.kind !== "local").map((f) => f.reciterId + ":" + f.surahNum).join()') === '7:18,10:1');
+  check('sync: …keeping this machine\'s upload entries', p.js('state.favorites.some((f) => f.uploadId === "u_1")'));
+  check('sync: …and taking the synced preferences', p.js('state.theme') === 'dark');
+
+  // Big libraries: parts stay under the 8 KB item limit and read back intact.
+  p = bootPopup({ sync: {} });
+  await wait(60);
+  p.js("state.playlists = Array.from({ length: 12 }, (_, i) => ({ id: 'pl' + i, name: 'قائمة التلاوات الصباحية ' + i, items: Array.from({ length: 80 }, (_, j) => ({ kind: 'builtin', reciterId: 7, surahNum: String(j + 1) })) })); writeSyncMirror();");
+  await wait(30);
+  store = p.chrome.storage.sync.store;
+  check('sync: a large library is split into parts', store.qsync_meta.n > 2);
+  check('sync: every part fits in a sync item', Object.keys(store).every((k) => Buffer.byteLength(k + JSON.stringify(store[k]), 'utf8') <= 8192));
+  const back2 = await p.sandbox.readSyncMirror();
+  check('sync: the parts read back to the same lists', !!back2 && back2.body.pls.length === 12 && back2.body.pls[11].e.length === 80);
+  store.qsync_1.t = 1;   // a half-propagated write
+  check('sync: a mismatched part is ignored, not misread', (await p.sandbox.readSyncMirror()) === null);
+
+  // No writes before boot has read the mirror.
+  p = bootPopup({ sync: {} });
+  p.js("state.favorites=[{kind:'builtin',reciterId:1,surahNum:'1'}]; savePersisted();");
+  check('sync: nothing is written before the boot read', !p.chrome.storage.sync.store.qsync_meta);
+  await wait(60);
+
   await wait();
   if (failures) { console.error('\n' + failures + ' failure(s)'); process.exit(1); }
   console.log('\nPopup boot smoke passed.');
+  process.exit(0);   // don't wait out pending timers (toasts, debounces)
 })();

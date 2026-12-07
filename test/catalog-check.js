@@ -2,6 +2,9 @@
  *   node test/catalog-check.js              report drift between Quran.com and catalog.js
  *   node test/catalog-check.js --write      rewrite catalog.js's GAPS table
  *   node test/catalog-check.js --overrides  also probe every URL_OVERRIDES file (~350 HEADs)
+ *                                           and every gap-fill file (catalog.js FILLS)
+ *   node test/catalog-check.js --radio      also open each radio station (a few tries each:
+ *                                           the mp3quran servers refuse some connects)
  *
  * One request per built-in reciter: GET /api/v4/chapter_recitations/{id} lists
  * every audio file Quran.com has for that reciter, so the surahs it does NOT
@@ -71,11 +74,12 @@ async function apiGaps() {
   return { gaps, failures };
 }
 
-function currentGaps() {
+function loadCatalog() {
   const sandbox = {};
   vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'catalog.js'), 'utf8'), sandbox);
-  return sandbox.QuranCatalog.GAPS;
+  return sandbox.QuranCatalog;
 }
+function currentGaps() { return loadCatalog().GAPS; }
 
 function writeGaps(gaps) {
   const file = path.join(ROOT, 'catalog.js');
@@ -106,7 +110,46 @@ async function probeOverrides() {
   }
 }
 
+// Every surah a fill is relied on for (a Quran.com gap the fill set doesn't lack)
+// must exist on mp3quran.net.
+async function probeFills() {
+  const C = loadCatalog();
+  for (const id of Object.keys(C.FILLS).map(Number)) {
+    const need = [];
+    for (let n = 1; n <= 114; n++) if (C.fillUrl(id, n)) need.push(n);
+    const bad = [];
+    let i = 0;
+    async function worker() { while (i < need.length) { const n = need[i++]; if (!(await headOk(C.fillUrl(id, n)))) bad.push(n); } }
+    await Promise.all(Array.from({ length: 6 }, worker));
+    console.log(`fill ${id}: ${need.length - bad.length}/${need.length} gap surahs playable${bad.length ? ' — MISSING ' + ranges(bad.sort((x, y) => x - y)) : ''}`);
+    if (bad.length) process.exitCode = process.exitCode || 1;
+  }
+}
+
+// Open each station's stream (a few bytes) — up to 5 attempts, a second apart.
+async function probeRadio() {
+  const C = loadCatalog();
+  for (const st of C.STATIONS) {
+    let ok = 0, tries = 0, type = '';
+    for (; tries < 5 && !ok; tries++) {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), 8000);
+      try {
+        const r = await fetch(st.url + (st.url.includes('?') ? '&' : '?') + '_r=' + Date.now(), { headers: UA, signal: ctl.signal, redirect: 'follow' });
+        type = r.headers.get('content-type') || '';
+        if (r.ok && /audio|mpeg|octet/.test(type)) ok = 1;
+        try { ctl.abort(); } catch (_) {}
+      } catch (_) {}
+      clearTimeout(timer);
+      if (!ok) await new Promise((res) => setTimeout(res, 1000));
+    }
+    console.log(`radio ${st.id.padEnd(18)} ${ok ? 'OK' : 'FAILED'} after ${tries} attempt(s)  ${st.url}`);
+    if (!ok) process.exitCode = process.exitCode || 1;
+  }
+}
+
 (async () => {
+  if (args.has('--radio') && args.size === 1) { await probeRadio(); return; }
   console.log(`Checking ${RECITERS.length - OVERRIDE_IDS.size} API reciters (overrides ${[...OVERRIDE_IDS].join(', ')} skipped)…`);
   const { gaps, failures } = await apiGaps();
   if (failures.length) { console.error('Could not check: ' + failures.join(', ')); process.exitCode = 2; }
@@ -120,5 +163,6 @@ async function probeOverrides() {
   console.log(`${Object.keys(gaps).length} reciters with gaps, ${total} missing reciter/surah pairs; drift vs catalog.js: ${drift}`);
   if (args.has('--write') && !failures.length) { writeGaps(gaps); console.log('catalog.js GAPS table rewritten.'); }
   else if (drift && !args.has('--write')) process.exitCode = process.exitCode || 1;
-  if (args.has('--overrides')) await probeOverrides();
+  if (args.has('--overrides')) { await probeOverrides(); await probeFills(); }
+  if (args.has('--radio')) await probeRadio();
 })();

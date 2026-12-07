@@ -3,11 +3,13 @@
  * 1. background.js in a VM with a chrome stub, driven through its real message
  *    listener: track persistence + cold-start restore, resume carrying the source,
  *    popup-based next/prev, catalogue-gap skipping, badge churn, sleep-timer
- *    ownership, playlist adopt / error auto-skip, upload drop.
+ *    ownership, playlist adopt / error auto-skip, upload drop, remembered
+ *    positions for long tracks + Start over, radio stations.
  * 2. offscreen.js in a VM with a fake audio element and fetch: reloading the
- *    source into an empty document at the saved position, URL overrides, 404 = no
- *    retry + errorKind 'missing', media-error handling, stop, the radio handoff swap.
- * 3. catalog.js lookups. */
+ *    source into an empty document at the saved position, URL overrides, gap
+ *    fills, 404 = no retry + errorKind 'missing', media-error handling, stop, the
+ *    radio handoff swap (relay only), station URLs, OS media position state.
+ * 3. catalog.js lookups: gaps, fills, stations. */
 'use strict';
 const vm = require('vm');
 const fs = require('fs');
@@ -141,6 +143,53 @@ async function testBackground() {
   h = bootBackground(); await wait();
   await h.send({ cmd: 'toggle' });
   check('toggle before anything ever played carries no source', h.offCmds('toggle')[0] && h.offCmds('toggle')[0].source === null);
+
+  // Remembered positions for long tracks.
+  h = bootBackground(); await wait();
+  const T = (elapsed, duration) => ({ playing: true, elapsed, duration, status: 'ready', isLive: false });
+  await h.send({ cmd: 'play', reciterId: 2, surahNum: '2', reqId: 1, surahList: SURAHS, settings: SETTINGS });
+  await h.evt('time', T(2400, 7000));                                  // 40 min into Al-Baqarah
+  await h.send({ cmd: 'play', reciterId: 2, surahNum: '112', reqId: 2 });
+  check('leaving a long track remembers its position', h.js("positions['2:2'] && positions['2:2'].at") === 2400);
+  check('…and persists it', h.st.local.quranExtPositions && h.st.local.quranExtPositions['2:2'].at === 2400);
+  check('a fresh pick of another track starts at 0:00', h.offCmds('play')[1].resumeAt === 0 && h.snap().resumedAt === 0);
+  await h.evt('time', T(100, 240));                                    // a short surah
+  await h.send({ cmd: 'play', reciterId: 2, surahNum: '2', reqId: 3 });
+  check('short tracks are never remembered', !h.js("positions['2:112']"));
+  const back = h.offCmds('play')[2];
+  check('picking the long track again resumes a few seconds early', back.resumeAt === 2397);
+  check('…and flags the snapshot for the popup toast', h.snap().resumedAt === 2397 && h.snap().reqId === 3);
+  await h.send({ cmd: 'startOver' });
+  check('Start over restarts the loaded track', h.offCmds('restart').length === 1 && h.offCmds('restart')[0].source.elapsed === 0);
+  check('…and forgets the remembered spot', !h.js("positions['2:2']") && h.snap().resumedAt === 0);
+  await h.evt('time', T(3000, 7000));
+  await h.send({ cmd: 'nextSurah', reciterId: 2, surahNum: '1', reqId: 4 });   // -> surah 2 via next
+  check('next/prev never resume (walking on starts at 0:00)', h.snap().surahNum === '2' && h.offCmds('play').slice(-1)[0].resumeAt === 0);
+  await h.evt('time', T(6990, 7000));
+  await h.evt('ended');
+  check('finishing a track forgets its position', !h.js("positions['2:2']"));
+
+  // A cold-started worker merges the stored positions instead of overwriting them.
+  h = bootBackground({ stored: { quranExtPositions: { '7:2': { at: 900, dur: 6000, t: Date.now() } } } });
+  h.evt('time', { playing: true, elapsed: 700, duration: 5000, status: 'ready', isLive: false });   // before the rehydrate read lands
+  await wait(30);
+  const pos = h.st.local.quranExtPositions || {};
+  check('positions written before rehydrate keep the stored ones', pos['7:2'] && pos['7:2'].at === 900);
+
+  // Radio stations.
+  h = bootBackground(); await wait();
+  await h.send({ cmd: 'radio', stationId: 'r-maher', reqId: 1, meta: { title: 'Maher', artist: 'Live' } });
+  check('radio carries the station to the offscreen doc', h.offCmds('radio')[0].stationId === 'r-maher' && h.snap().stationId === 'r-maher');
+  check('the station is persisted with the track', h.st.local.quranExtBgTrack.stationId === 'r-maher');
+  await h.send({ cmd: 'radio', stationId: 'nope', reqId: 2 });
+  check('an unknown station falls back to the default', h.snap().stationId === 'cairo');
+  await h.send({ cmd: 'radio', stationId: 'tafsir', reqId: 3 });
+  const savedRadio = h.st.local;
+  h = bootBackground({ stored: savedRadio, docOpen: false });
+  await h.ask('getState');
+  await h.send({ cmd: 'toggle' });
+  const tr2 = h.offCmds('toggle')[0];
+  check('a restored live track reloads the same station', !!(tr2 && tr2.source && tr2.source.isLive && tr2.source.stationId === 'tafsir'));
 }
 
 /* ----------------------------------------------------------------- offscreen */
@@ -156,7 +205,7 @@ class FakeAudio {
   load() {}
   removeAttribute(a) { if (a === 'src') this._src = ''; }
 }
-function bootOffscreen(routes) {
+function bootOffscreen(routes, opts) {
   const el = new FakeAudio();
   const reports = [], fetches = [];
   let onMsg = null;
@@ -176,8 +225,14 @@ function bootOffscreen(routes) {
     },
     chrome: { runtime: { getURL: (p) => p, onMessage: { addListener(f) { onMsg = f; } }, sendMessage(m) { reports.push(JSON.parse(JSON.stringify(m))); return Promise.resolve(); } } }
   };
+  if (opts && opts.mediaSession) {
+    sb.positions = [];
+    sb.MediaMetadata = class { constructor(m) { Object.assign(this, m); } };
+    sb.navigator = { mediaSession: { setActionHandler() {}, setPositionState(p) { sb.positions.push(p === undefined ? null : JSON.parse(JSON.stringify(p))); } } };
+  }
   sb.self = sb;
   vm.createContext(sb);
+  vm.runInContext(read('catalog.js'), sb, { filename: 'catalog.js' });   // offscreen.html loads it first
   vm.runInContext(read('offscreen.js'), sb, { filename: 'offscreen.js' });
   return {
     sb, reports, fetches,
@@ -267,6 +322,50 @@ async function testOffscreen() {
   o.audio().emit('error');
   await wait();
   check('a hard drop preempts the grace and reconnects at once', o.audio().src !== src0);
+
+  // Stations: a direct stream plays its own URL and needs no handoff.
+  o = bootOffscreen({});
+  await o.send({ cmd: 'radio', stationId: 'r-maher' });
+  check('a station plays its own stream URL', /^https:\/\/backup\.qurango\.net\/radio\/maher\?_r=/.test(o.audio().src));
+  check('…with no relay handoff armed', o.js('handoffTimer === null'));
+  await o.send({ cmd: 'toggle', source: { isLive: true, stationId: 'tafsir' } });   // pause
+  o = bootOffscreen({});
+  await o.send({ cmd: 'toggle', source: { isLive: true, stationId: 'tafsir' } });
+  check('a fresh document reloads the source\'s station', /radio\/tafseer\?_r=/.test(o.audio().src));
+
+  // Gap fills: a surah Quran.com lacks plays from the same reciter's mp3quran set.
+  o = bootOffscreen({});
+  await o.send({ cmd: 'play', reciterId: 85, surahNum: '8' });
+  check('a filled gap plays the mp3quran file (no API call)', o.audio().src === 'https://cdn.mp3quran.net/audio/hatem-waer/r1/008.mp3' && o.fetches.length === 0);
+  o = bootOffscreen({ 'chapter_recitations/85/1': { status: 200, body: { audio_file: { audio_url: 'https://download.quranicaudio.com/quran/hatem_farid/collection/001.mp3' } } } });
+  await o.send({ cmd: 'play', reciterId: 85, surahNum: '1' });
+  check('a surah Quran.com has still comes from Quran.com', /hatem_farid\/collection\/001\.mp3$/.test(o.audio().src));
+
+  // While the next source loads, the old element's time/duration must not leak
+  // into reports (it would file the old track's position under the new one).
+  o = bootOffscreen(api71);
+  await o.send({ cmd: 'play', reciterId: 7, surahNum: '1' });
+  o.audio().duration = 7000; o.audio().currentTime = 2400;
+  o.reports.length = 0;
+  await o.send({ cmd: 'play', reciterId: 85, surahNum: '1' });   // API lookup first (404 here)
+  const ld = o.reports.find((r) => r.evt === 'loading');
+  check('a loading report never carries the previous track\'s time', !!ld && ld.snapshot.elapsed === 0 && ld.snapshot.duration === 0);
+
+  // Start over cancels a resume seek that hasn't landed yet.
+  o = bootOffscreen(api71);
+  await o.send({ cmd: 'play', reciterId: 7, surahNum: '1', resumeAt: 300 });
+  await o.send({ cmd: 'restart' });
+  o.audio().duration = 600; o.audio().emit('loadedmetadata');
+  check('Start over beats a pending resume seek', o.audio().currentTime === 0);
+
+  // OS media controls get a timeline for recitations, none for live radio.
+  o = bootOffscreen(api71, { mediaSession: true });
+  await o.send({ cmd: 'play', reciterId: 7, surahNum: '1' });
+  o.audio().duration = 600; o.audio().currentTime = 42; o.audio().emit('durationchange');
+  const lastPos = o.sb.positions.slice(-1)[0];
+  check('position state carries duration + position', !!lastPos && lastPos.duration === 600 && lastPos.position === 42 && lastPos.playbackRate === 1);
+  await o.send({ cmd: 'radio', stationId: 'mix' });
+  check('live radio clears the position state', o.sb.positions.slice(-1)[0] === null);
 }
 
 /* ------------------------------------------------------------------- catalog */
@@ -275,9 +374,17 @@ function testCatalog() {
   const sb = {};
   vm.runInNewContext(read('catalog.js'), sb);
   const C = sb.QuranCatalog;
-  check('gap pairs are unavailable', !C.surahAvailable(35, 2) && !C.surahAvailable(74, 114) && !C.surahAvailable(20, 7));
+  check('gap pairs are unavailable', !C.surahAvailable(35, 2) && !C.surahAvailable(74, 114) && !C.surahAvailable(53, 2));
   check('everything else is available', C.surahAvailable(35, 1) && C.surahAvailable(7, 2) && C.surahAvailable(159, 5));
   check('uploads and string ids are handled', C.surahAvailable('u_abc', 3) && !C.surahAvailable('35', '24'));
+  check('filled gaps count as available', C.surahAvailable(20, 7) && C.surahAvailable(85, 114) && C.surahAvailable('116', '35'));
+  check('a surah the fill set lacks stays a gap', !C.surahAvailable(28, 5) && !C.surahAvailable(113, 33) && C.surahAvailable(113, 2));
+  check('fillUrl only answers for gaps', C.fillUrl(85, 8) === 'https://cdn.mp3quran.net/audio/hatem-waer/r1/008.mp3' && C.fillUrl(85, 1) === null && C.fillUrl(7, 1) === null);
+  const ids = C.STATIONS.map((s) => s.id);
+  check('station ids are unique, the default first', new Set(ids).size === ids.length && ids[0] === C.DEFAULT_STATION);
+  check('every station has a name source and an https URL', C.STATIONS.every((s) => /^https:\/\//.test(s.url) && (s.reciter != null || (s.names && s.names.en && s.names.ar && s.names.ur && s.names.fr))));
+  check('only the relay needs a handoff', C.STATIONS.filter((s) => s.handoffMs).map((s) => s.id).join() === 'cairo');
+  check('unknown station ids fall back to the default', C.stationById('gone').id === 'cairo' && C.stationById('r-maher').id === 'r-maher');
 }
 
 (async () => {
@@ -286,4 +393,5 @@ function testCatalog() {
   testCatalog();
   if (failures) { console.error('\n' + failures + ' failure(s)'); process.exit(1); }
   console.log('\nSmoke test passed.');
+  process.exit(0);   // don't wait out the stubs' pending timers (radio handoff, retries)
 })();
