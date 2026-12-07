@@ -2,7 +2,7 @@
 
 A Chrome extension (Manifest V3) for listening to the Quran: 70+ reciters (120 recitations, including Makkah & Madinah Taraweeh archives), 31 live radio stations, verse translations, and background playback that keeps going while you browse.
 
-**Version:** 2.7.0
+**Version:** 3.0.0
 
 ---
 
@@ -59,7 +59,7 @@ catalog.js             Surah gaps (generated, see below), gap fills, radio stati
 telawat-db.js          IndexedDB helpers for uploaded audio blobs
 i18n.js                Localisation strings (EN / AR / UR / FR)
 _locales/              Store name/description per language
-fonts/                 Bundled WOFF2 fonts (Poppins, Noto Sans Arabic, Amiri)
+fonts/                 Bundled WOFF2 fonts (Inter, Noto Sans Arabic, Amiri)
 icons/                 Extension icons (16–128 px PNG)
 vendor/                Ko-fi widget (local copy)
 test/                  Node tests + catalogue checker (not shipped)
