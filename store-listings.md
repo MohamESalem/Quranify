@@ -7,7 +7,7 @@ Paste each **Detailed description** below into the Developer Dashboard (Store li
 Notes:
 - About 73% of users browse in English, including most users in Egypt, so the English listing matters most. French is second (13%).
 - Do NOT list reciter names in the description: the Web Store rejected a long name list as keyword spam (Nov 2026).
-- Screenshots: `store-assets/en-*.png` (English listing) and `store-assets/ar-*.png` (Arabic listing), 1280×800, rendered from the real 2.5.0 UI. Small promo tile: `store-assets/promo-tile-440x280.png`. Urdu and French can reuse the English set.
+- Screenshots: `store-assets/en-*.png` (English listing) and `store-assets/ar-*.png` (Arabic listing), 1280×800, rendered from the real 3.1.0 UI (the Calm design). Small promo tile: `store-assets/promo-tile-440x280.png`. Urdu and French can reuse the English set.
 
 ---
 
