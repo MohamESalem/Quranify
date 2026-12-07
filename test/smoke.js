@@ -62,7 +62,7 @@ function bootBackground({ stored = {}, docOpen = true } = {}) {
     st, sb,
     send: async (m) => { onMsg({ to: 'bg', ...m }, {}, () => {}); await wait(); },
     ask: (cmd) => new Promise((res) => onMsg({ to: 'bg', cmd }, {}, res)),
-    evt: async (evt, snapshot) => { onMsg({ to: 'bg', evt, snapshot: snapshot || {} }, {}, () => {}); await wait(); },
+    evt: async (evt, snapshot, reqId) => { onMsg({ to: 'bg', evt, reqId, snapshot: snapshot || {} }, {}, () => {}); await wait(); },
     alarm: async () => { await onAlarm({ name: 'quranSleepTimer' }); await wait(); },
     snap: () => vm.runInContext('snapshot', sb),
     offCmds: (cmd) => st.off.filter((m) => m.cmd === cmd),
@@ -105,8 +105,13 @@ async function testBackground() {
   check('popup prev skips gaps backwards (35: 25 -> 1)', h.snap().surahNum === '1');
   await h.send({ cmd: 'play', reciterId: 74, surahNum: '77', reqId: 60, surahList: SURAHS, settings: SETTINGS });
   await h.evt('ended');
-  check('auto-advance skips a trailing gap and wraps (74: 77 -> 1)', h.snap().reciterId === 74 && h.snap().surahNum === '1');
+  check('autoplay stops after the last available surah (74: 77, trailing gap)', h.snap().reciterId === 74 && h.snap().surahNum === '77' && h.snap().playing === false);
+  check('…and promises nothing up next there', !h.snap().upNext);
+  await h.send({ cmd: 'play', reciterId: 74, surahNum: '77', reqId: 61, surahList: SURAHS, settings: { ...SETTINGS, repeat: 'all' } });
+  await h.evt('ended');
+  check('Repeat All skips the trailing gap and wraps (74: 77 -> 1)', h.snap().reciterId === 74 && h.snap().surahNum === '1');
   check('up-next agrees with the gap-aware walk', h.snap().upNext && /2$/.test(h.snap().upNext.title));
+  await h.send({ cmd: 'settings', settings: SETTINGS });
 
   // Sleep timer ownership.
   h = bootBackground({ docOpen: false }); await wait();
@@ -160,6 +165,9 @@ async function testBackground() {
   check('picking the long track again resumes a few seconds early', back.resumeAt === 2397);
   check('…and flags the snapshot for the popup toast', h.snap().resumedAt === 2397 && h.snap().reqId === 3);
   await h.send({ cmd: 'startOver' });
+  check('Start over while still loading reloads the track from 0:00', h.offCmds('play').length === 4 && h.offCmds('play')[3].resumeAt === 0 && h.offCmds('restart').length === 0);
+  await h.evt('time', T(2398, 7000));
+  await h.send({ cmd: 'startOver' });
   check('Start over restarts the loaded track', h.offCmds('restart').length === 1 && h.offCmds('restart')[0].source.elapsed === 0);
   check('…and forgets the remembered spot', !h.js("positions['2:2']") && h.snap().resumedAt === 0);
   await h.evt('time', T(3000, 7000));
@@ -203,6 +211,36 @@ async function testBackground() {
   await h.send({ cmd: 'toggle' });
   const tr2 = h.offCmds('toggle')[0];
   check('a restored live track reloads the same station', !!(tr2 && tr2.source && tr2.source.isLive && tr2.source.stationId === 'tafsir'));
+
+  // Reports from a replaced source are dropped; source commands carry the request id.
+  h = bootBackground(); await wait();
+  await h.send({ cmd: 'play', reciterId: 7, surahNum: '5', reqId: 10, surahList: SURAHS, settings: SETTINGS });
+  await h.send({ cmd: 'play', reciterId: 7, surahNum: '6', reqId: 11 });
+  check('source commands carry the request id', h.offCmds('play')[1].reqId === 11);
+  await h.evt('ended', {}, 10);
+  check("the old track's late 'ended' doesn't advance the new one", h.snap().surahNum === '6' && h.offCmds('play').length === 2);
+  await h.evt('ended', {}, 11);
+  check("the current track's 'ended' advances", h.snap().surahNum === '7');
+
+  // An all-broken playlist: 'play' fires on every attempt, so only 'playing' may
+  // refill the skip budget — the skipping ends and the error shows.
+  h = bootBackground(); await wait();
+  const broken = [{ reciterId: 7, surahNum: '1', title: 'A' }, { reciterId: 7, surahNum: '2', title: 'B' }, { reciterId: 7, surahNum: '3', title: 'C' }];
+  await h.send({ cmd: 'playPlaylist', playlist: broken, index: 0, reqId: 20, surahList: SURAHS, settings: SETTINGS });
+  for (let i = 0; i < 5; i++) { await h.evt('play', { playing: true, status: 'ready' }); await h.evt('error', { playing: false, status: 'error', errorKind: 'network' }); }
+  check('an all-broken playlist stops skipping and shows the error', h.offCmds('play').length === 3 && h.snap().status === 'error');
+  h = bootBackground(); await wait();
+  await h.send({ cmd: 'playPlaylist', playlist: broken.slice(0, 2), index: 1, reqId: 30, surahList: SURAHS, settings: SETTINGS });
+  check('no "up next" on the last playlist entry', !h.snap().upNext);
+  await h.evt('ended');
+  check('autoplay stops at the end of a playlist', h.offCmds('play').length === 1 && h.snap().playing === false);
+
+  // A load whose audio document vanished doesn't strand the popup on 'loading'.
+  h = bootBackground(); await wait();
+  await h.send({ cmd: 'play', reciterId: 7, surahNum: '2', reqId: 40, surahList: SURAHS, settings: SETTINGS });
+  h.js('loadingSince = Date.now() - 60000'); h.st.docOpen = false;
+  const st2 = await h.ask('getState');
+  check('a load with no audio document recovers to ready', st2.status === 'ready' && st2.playing === false);
 }
 
 /* ----------------------------------------------------------------- offscreen */
@@ -335,6 +373,37 @@ async function testOffscreen() {
   o.audio().emit('error');
   await wait();
   check('a hard drop preempts the grace and reconnects at once', o.audio().src !== src0);
+
+  // A superseded connection's rejected play() (Chrome aborts it when src changes)
+  // must not schedule a reconnect of the new connection.
+  o = bootOffscreen({});
+  { const el = o.audio(); let rejectFirst = null;
+    el.play = function () { this.paused = false; return new Promise((res, rej) => { if (!rejectFirst) rejectFirst = rej; else res(); }); };
+    await o.send({ cmd: 'radio' });
+    await o.send({ cmd: 'radio' });
+    rejectFirst(Object.assign(new Error('interrupted by a new load request'), { name: 'AbortError' }));
+    await wait();
+    check("a superseded connection's rejection doesn't reconnect", o.js('radioReconnectTimer === null && radioReconnectTries === 0')); }
+  // The budget refills only after steady audio: a flapping stream ends in an error.
+  o = bootOffscreen({});
+  await o.send({ cmd: 'radio' });
+  for (let i = 0; i < 12; i++) { o.audio().emit('playing'); o.audio().emit('error'); await wait(); }
+  check('a stream that keeps dropping right after starting ends in an error', o.errors().length >= 1);
+
+  // A pause that lands while the next track is still being looked up is honoured.
+  o = bootOffscreen(api71);
+  { const pending = o.send({ cmd: 'play', reciterId: 7, surahNum: '1', reqId: 42 });
+    o.js('pauseFromUser()');           // the sleep timer / a media key, mid-lookup
+    await pending; await wait();
+    check('a pause during loading is honoured when the load lands', o.audio().paused === true && o.js('status') === 'ready' && /001\.mp3$/.test(o.audio().src));
+    check('reports echo the source request id', o.reports.slice(-1)[0].reqId === 42); }
+  // The previous element ending mid-load must not auto-advance past the new pick.
+  o = bootOffscreen(api71);
+  await o.send({ cmd: 'play', reciterId: 7, surahNum: '1' });
+  { const n0 = o.reports.filter((r) => r.evt === 'ended').length;
+    o.js("status = 'loading'"); o.audio().emit('ended');
+    check('an ended event mid-load is ignored', o.reports.filter((r) => r.evt === 'ended').length === n0); }
+  check('a NaN seek is ignored, not thrown', (() => { try { o.js("seekBy(NaN)"); return true; } catch (_) { return false; } })());
 
   // Stations: a direct stream plays its own URL and needs no handoff.
   o = bootOffscreen({});

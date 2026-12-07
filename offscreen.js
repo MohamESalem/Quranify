@@ -39,6 +39,7 @@ let mediaStarting = false;
 // has switched sources. Definite answers (HTTP 404 "audio file missing", an API
 // record without audio) are reported at once — retrying them only adds delay.
 let loadToken = 0;
+let curReqId = null;   // background's request id for the active source (see report())
 const MAX_RETRIES = 2;
 let retryCount = 0;
 let retryTimer = null;
@@ -47,7 +48,7 @@ function cancelRetry() { if (retryTimer) { clearTimeout(retryTimer); retryTimer 
 // Why the last load failed, reported with the snapshot so the popup can say "not
 // available from this reciter" for a missing file instead of blaming the network.
 let errorKind = null;    // 'missing' | 'network' | null
-function fail(kind) { mediaStarting = false; status = 'error'; errorKind = kind || 'network'; report('error'); }
+function fail(kind) { mediaStarting = false; cancelHandoff(); status = 'error'; errorKind = kind || 'network'; report('error'); }
 // Schedule a retry of the current source if attempts remain; otherwise report the
 // error for real. `token` guards against retrying a source the user has left.
 function scheduleRetryOrFail(token, err) {
@@ -175,7 +176,7 @@ function applyMediaActions() {
   }
 }
 function seekBy(delta) {
-  if (isLive || !audio.src) return;
+  if (isLive || !audio.src || !Number.isFinite(delta)) return;
   audio.currentTime = Math.max(0, Math.min(audio.duration || 1e9, (audio.currentTime || 0) + delta));
   syncAyah(); report('time');
 }
@@ -192,8 +193,13 @@ function seekBy(delta) {
 let userPaused = false;
 function pauseFromUser() {
   userPaused = true;
-  if (isLive) { cancelRadioReconnect(); cancelHandoff(); }
+  if (isLive) {
+    cancelRadioReconnect(); cancelHandoff();
+    if (status === 'loading') status = 'ready';   // a reconnect wait was pending: nothing is loading now
+  }
+  const wasPaused = audio.paused;
   audio.pause();
+  if (wasPaused) report('pause');   // no 'pause' event will come — say it ourselves
 }
 function resumeFromUser() {
   userPaused = false;
@@ -201,6 +207,9 @@ function resumeFromUser() {
   // from before the pause, so resuming it would play stale "live" radio and
   // then stall into the reconnect path anyway. Jump straight to the broadcast.
   if (isLive) { reopenRadioFresh(); return; }
+  // Mid-load the element still holds the PREVIOUS recording; the pending load
+  // starts the new one itself now that userPaused is clear.
+  if (status === 'loading') return;
   if (audio.src) safePlay();
 }
 
@@ -227,9 +236,11 @@ function liveUrl() { const u = station.url; const sep = u.indexOf('?') === -1 ? 
 
 let handoffTimer = null;
 let standby = null;      // {el, openedAt, giveUp}
+let handoffRetried = false;   // one retry per connection when a standby fails to start
 function armHandoff(openedAt) {
   if (handoffTimer) clearTimeout(handoffTimer);
   handoffTimer = null;
+  handoffRetried = false;
   if (!station.handoffMs) return;   // a direct stream keeps its connection
   const wait = Math.max(5000, station.handoffMs - (Date.now() - (openedAt || Date.now())));
   handoffTimer = setTimeout(beginHandoff, wait);
@@ -252,7 +263,13 @@ function beginHandoff() {
   el.muted = true;                 // silent until it takes over
   el.volume = audio.volume;
   wireAudio(el);                   // generic listeners ignore it until it's active
-  standby = { el, openedAt: Date.now(), giveUp: setTimeout(dropStandby, HANDOFF_GIVEUP_MS) };
+  const retryOnce = () => {
+    dropStandby();
+    if (handoffRetried || !isLive || userPaused || audio.paused) return;
+    handoffRetried = true;
+    handoffTimer = setTimeout(beginHandoff, 3000);
+  };
+  standby = { el, openedAt: Date.now(), giveUp: setTimeout(retryOnce, HANDOFF_GIVEUP_MS) };
   const token = loadToken;
   el.addEventListener('playing', function takeOver() {
     el.removeEventListener('playing', takeOver);
@@ -272,7 +289,7 @@ function beginHandoff() {
     report('play');
   });
   el.src = liveUrl();
-  el.play().catch(() => { if (standby && standby.el === el) dropStandby(); });
+  el.play().catch(() => { if (standby && standby.el === el) retryOnce(); });
 }
 
 let radioReconnectTimer = null;
@@ -286,26 +303,39 @@ const SOFT_STALL_GRACE_MS = 6000;
 // Reassigning audio.src + load() fires its own 'emptied'/'stalled' events; this flag
 // stops those self-inflicted events from scheduling a redundant second reconnect.
 let radioReopening = false;
+let connSeq = 0;           // bumps per live connection attempt (see openLiveConnection)
+// Attempts in the CURRENT outage (reset whenever audio flows again) — decides the
+// grace/immediate/backoff delay. radioReconnectTries is the overall budget, which
+// only refills after steady playback, so a flapping stream still ends in an error.
+let radioAttempt = 0;
+let steadyTimer = null;    // resets the reconnect budget after steady playback
 // Up to ~20 s of escalating retries before giving up: 0 s, then 0.8 s, 1.2 s, …
 // capped at 3 s. Quick early retries matter because a refused connect (HTTP 500)
 // usually succeeds on the very next attempt.
 const RADIO_MAX_RECONNECT = 10;
 function cancelRadioReconnect() {
   if (radioReconnectTimer) { clearTimeout(radioReconnectTimer); radioReconnectTimer = null; }
-  radioReconnectTries = 0;
+  if (steadyTimer) { clearTimeout(steadyTimer); steadyTimer = null; }
+  radioReconnectTries = 0; radioAttempt = 0;
   radioReconnectHard = false;
   radioReopening = false;
 }
 // Point the active element at a fresh live connection and start it.
 function openLiveConnection() {
+  const seq = ++connSeq;
   radioReopening = true;                          // suppress our own teardown events
   audio.src = liveUrl();
   audio.load();
   status = 'ready';
   armHandoff(Date.now());
   audio.play()
-    .then(() => { radioReopening = false; report('play'); })
-    .catch(() => { radioReopening = false; reconnectRadio(true); });
+    .then(() => { if (seq !== connSeq) return; radioReopening = false; report('play'); })
+    .catch((e) => {
+      if (seq !== connSeq) return;                 // a newer connection replaced this one
+      radioReopening = false;
+      if (e && e.name === 'AbortError') return;   // interrupted by our own load / a pause
+      reconnectRadio(true);
+    });
 }
 // Deliberate live start/resume: tear down whatever connection state is left and
 // open a brand-new stream request (cache-buster forces a fresh connection).
@@ -326,13 +356,15 @@ function reconnectRadio(hard) {
     if (!hard || radioReconnectHard) return;       // a reconnect is already scheduled
     clearTimeout(radioReconnectTimer); radioReconnectTimer = null;
     radioReconnectTries = Math.max(0, radioReconnectTries - 1);
+    radioAttempt = Math.max(0, radioAttempt - 1);
   }
+  if (steadyTimer) { clearTimeout(steadyTimer); steadyTimer = null; }
   if (radioReconnectTries >= RADIO_MAX_RECONNECT) { fail(); return; }
   dropStandby();           // the reconnect replaces any half-open handoff
-  radioReconnectTries += 1;
+  radioReconnectTries += 1; radioAttempt += 1;
   radioReconnectHard = !!hard;
-  const backoff = Math.min(400 * radioReconnectTries, 3000);
-  const delay = radioReconnectTries === 1 ? (hard ? 0 : SOFT_STALL_GRACE_MS) : backoff;
+  const backoff = Math.min(400 * radioAttempt, 3000);
+  const delay = radioAttempt === 1 ? (hard ? 0 : SOFT_STALL_GRACE_MS) : backoff;
   status = 'loading'; report('loading');
   radioReconnectTimer = setTimeout(() => {
     radioReconnectTimer = null;
@@ -350,7 +382,7 @@ function report(evt) {
   // file the old track's position under the new one (remembered positions).
   const loadingNew = status === 'loading';
   chrome.runtime.sendMessage({
-    to: 'bg', evt,
+    to: 'bg', evt, reqId: curReqId,
     snapshot: {
       playing: !audio.paused && !audio.ended,
       elapsed: loadingNew ? 0 : (audio.currentTime || 0),
@@ -393,13 +425,20 @@ function wireAudio(el) {
   el.addEventListener('playing', () => {
     if (el !== audio) return;
     mediaStarting = false;
-    if (isLive) cancelRadioReconnect();
-    status = 'ready'; report('play');
+    if (isLive) {
+      if (radioReconnectTimer) { clearTimeout(radioReconnectTimer); radioReconnectTimer = null; }
+      radioReconnectHard = false; radioReopening = false; radioAttempt = 0;
+      if (steadyTimer) clearTimeout(steadyTimer);
+      steadyTimer = setTimeout(() => { steadyTimer = null; radioReconnectTries = 0; }, 10000);
+    }
+    // 'playing' (audio really flows) — unlike 'play', which fires on the request —
+    // is what tells the background a source is good (playlist error-skip budget).
+    status = 'ready'; report('playing');
   });
   // A live stream that stalls, empties its buffer, or "ends" (the server closed the
   // continuous connection) hasn't really finished — silently reopen it. For non-live
   // sources these are normal (e.g. a finished surah genuinely 'ended').
-  el.addEventListener('ended', () => { if (el !== audio) return; if (isLive) { reconnectRadio(true); return; } report('ended'); });
+  el.addEventListener('ended', () => { if (el !== audio) return; if (isLive) { reconnectRadio(true); return; } if (status === 'loading') return; report('ended'); });
   el.addEventListener('stalled', () => { if (el === audio && isLive && !radioReopening) reconnectRadio(false); });
   el.addEventListener('waiting', () => { if (el === audio && isLive && !radioReopening) reconnectRadio(false); });
   el.addEventListener('emptied', () => { if (el === audio && isLive && !radioReopening) reconnectRadio(false); });
@@ -410,6 +449,7 @@ function wireAudio(el) {
   el.addEventListener('error', () => {
     if (el !== audio) return;
     if (isLive) { reconnectRadio(true); return; }
+    if (status === 'loading') return;   // the previous source's element, mid-swap
     const code = el.error && el.error.code;
     if (mediaStarting && retryLast && code === 2 /* MEDIA_ERR_NETWORK */) { scheduleRetryOrFail(loadToken); return; }
     // MEDIA_ERR_SRC_NOT_SUPPORTED while starting = the file isn't there (404).
@@ -476,6 +516,10 @@ function beginLoad() {
   cancelRetry(); cancelRadioReconnect(); cancelHandoff();
   pendingSeek = null; mediaStarting = false; errorKind = null;
   userPaused = false;
+  // Stop the old recording now: the new one's API lookup can take seconds, and
+  // hearing the old one meanwhile (or having it END and auto-advance past the
+  // user's pick) was wrong.
+  try { if (!audio.paused) audio.pause(); } catch (_) {}
   return ++loadToken;
 }
 
@@ -512,8 +556,9 @@ async function loadLocal(uploadId, resumeAt) {
     pendingSeek = resumeAt > 0 ? { token, at: resumeAt } : null;
     audio.src = url;
     status = 'ready';
+    if (userPaused) { report('pause'); return; }   // paused (sleep timer, media key) while loading
     try { await audio.play(); if (token === loadToken) report('play'); }
-    catch (_) { if (token === loadToken) report('pause'); }   // ready but couldn't auto-start
+    catch (_) { if (token === loadToken && !audio.error) report('pause'); }   // ready but couldn't auto-start
   } catch (e) {
     if (token === loadToken) fail();
   }
@@ -562,6 +607,7 @@ function loadAndPlay(reciterId, surahNum, resumeAt) {
       mediaStarting = true;
       audio.src = src;
       status = 'ready';
+      if (userPaused) { report('pause'); return; }   // paused (sleep timer, media key) while loading
       try {
         await audio.play();
         if (tk === loadToken) report('play');
@@ -584,6 +630,7 @@ function loadAndPlay(reciterId, surahNum, resumeAt) {
 function loadFromSource(source, at) {
   if (!source) return false;
   if (source.meta) currentMeta = source.meta;
+  if (typeof source.reqId === 'number') curReqId = source.reqId;
   if (source.isLive) { loadRadio(source.stationId); return true; }
   if (source.reciterId == null || source.surahNum == null) return false;
   loadAndPlay(source.reciterId, source.surahNum, at || 0);
@@ -612,7 +659,7 @@ chrome.runtime.onMessage.addListener((msg) => {
     audio.volume = Math.max(0, Math.min(1, msg.volume));
   }
   // Source commands carry localized display strings for the OS media controls.
-  if (msg.cmd === 'radio' || msg.cmd === 'play') currentMeta = msg.meta || null;
+  if (msg.cmd === 'radio' || msg.cmd === 'play') { currentMeta = msg.meta || null; curReqId = typeof msg.reqId === 'number' ? msg.reqId : null; }
   const src = msg.source || null;
   switch (msg.cmd) {
     case 'setVolume': break;   // volume already applied above; nothing else to do
@@ -624,6 +671,9 @@ chrome.runtime.onMessage.addListener((msg) => {
     // fresh live connection instead of playing the stale pre-pause buffer. With
     // nothing loaded (a fresh document), resume reloads the background's source.
     case 'toggle':
+      // Mid-load the element is silent either way: toggle the INTENT, which the
+      // pending load honours when it finishes.
+      if (status === 'loading' && !isLive) { if (userPaused) resumeFromUser(); else pauseFromUser(); break; }
       if (!audio.paused && !audio.ended) pauseFromUser();
       else if (hasLoadedSource()) resumeFromUser();
       else loadFromSource(src, src && src.elapsed);
@@ -641,6 +691,7 @@ chrome.runtime.onMessage.addListener((msg) => {
       break;
     case 'seek':
       if (isLive) break;   // a live stream isn't seekable
+      if (!Number.isFinite(msg.ratio)) break;
       if (hasLoadedSource() && isFinite(audio.duration) && audio.duration > 0) {
         audio.currentTime = Math.max(0, Math.min(audio.duration, msg.ratio * audio.duration));
         syncAyah(); report('time');

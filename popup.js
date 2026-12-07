@@ -86,6 +86,31 @@ function mixHex(a, b, weight) {
 function cardShadow(lift) { return state.theme === 'dark' ? 'none' : `0 1px ${lift && lift > 1 ? 4 : 2}px rgba(20,30,25,0.06)`; }
 // Shadow for things that genuinely float (the tab bar, the mini player, sheets).
 function floatShadow() { return state.theme === 'dark' ? '0 10px 30px -10px rgba(0,0,0,0.75)' : '0 8px 24px -10px rgba(20,30,25,0.22)'; }
+// Segmented controls (Browse's Reciters/Surahs, Settings' Light/Dark): an inset
+// track with the selected half RAISED above it — lighter than the track on dark,
+// white on light. `inCard`: the control sits on a card, so the track goes darker
+// than that card rather than matching it.
+// Reds, in one place. DANGER fills carry white text (>= 4.5:1); dangerText() is
+// red TEXT readable on that theme's surfaces; LIVE_RED is the on-air dot.
+const DANGER = '#c0473c', LIVE_RED = '#e0483b';
+function dangerText() { return state.theme === 'dark' ? '#f0796c' : '#b4382d'; }
+// Dim behind bottom sheets, and the sheet's own lift (neutral, per theme).
+function sheetDim() { return state.theme === 'dark' ? 'rgba(0,0,0,0.55)' : 'rgba(16,22,20,0.32)'; }
+function sheetShadow() { return state.theme === 'dark' ? '0 -10px 34px rgba(0,0,0,0.5)' : '0 -8px 28px rgba(20,30,25,0.14)'; }
+// User-typed text (playlist and upload names) takes its own direction, so an
+// English name in the Arabic UI ellipsizes at its END rather than its start —
+// while still lining up with the surrounding RTL layout (match-parent).
+function autoDir(node) { node.setAttribute('dir', 'auto'); node.style.textAlign = L().rtl ? 'right' : 'left'; return node; }
+// The "now playing" marks on list rows: only for a real built-in/upload track
+// that has actually been played — not while the radio is on (the background
+// keeps the last reciter id then), and not on a fresh install's default.
+function nowMarkOn() { return !!state.hasPlayed && !state.isLive; }
+// Ink for glyphs ON an accent fill: the dark theme's accents are light, so white
+// checks on them fell to ~2:1 — use near-black there, white on the light theme.
+function onAccent() { return state.theme === 'dark' ? '#0b0f0d' : '#ffffff'; }
+function segTrackBg(inCard) { const c = T(); return state.theme === 'dark' ? (inCard ? c.bg : c.panel2) : (inCard ? c.raise : '#e7ebe9'); }
+function segOnBg() { const c = T(); return state.theme === 'dark' ? '#2a3135' : c.panel; }
+function segOnShadow() { return state.theme === 'dark' ? '0 1px 2px rgba(0,0,0,0.45)' : '0 1px 3px rgba(20,30,25,0.14)'; }
 // A soft diagonal accent gradient for "hero" surfaces (the home Last Played card),
 // so it reads as the primary, most-inviting element instead of a flat tint. Tuned
 // per theme: a darker-to-soft blend on dark, a near-white-to-tint blend on light.
@@ -228,8 +253,14 @@ function updateSurahArt(node, num) {
   const k = size < 64 ? 1.85 : 1.45;
   node._name.style.fontSize = Math.min(size * (size < 64 ? 0.4 : 0.34), (size * k) / Math.max(3, txt.length)).toFixed(1) + 'px';
   if (node._meta) {
-    const digits = (state.appLang === 'Arabic' || state.appLang === 'Urdu') ? toArabicDigits(ch.num) : String(ch.num);
-    node._meta.textContent = ch.ayahs ? digits + ' · ' + L().ayahsLabel(ch.ayahs) : digits;
+    // One numeral system per line: in Arabic/Urdu both numbers use Arabic-Indic
+    // digits (the ayah-count string alone used to stay Western beside them).
+    const ar = state.appLang === 'Arabic' || state.appLang === 'Urdu';
+    // (Arabic-Indic zero "٠" IS a dot, so a "·" separator read as a digit there —
+    // Arabic/Urdu use the Arabic comma instead.)
+    const line = ch.ayahs ? String(ch.num) + (ar ? '، ' : ' · ') + L().ayahsLabel(ch.ayahs) : String(ch.num);
+    node._meta.textContent = ar ? toArabicDigits(line) : line;
+    node._meta.style.letterSpacing = ar ? '0' : '0.8px';
   }
 }
 
@@ -655,7 +686,12 @@ function savePersisted() {
   writeLocalState();
   scheduleSyncMirror();
 }
+// Set by init() once the stored state is loaded / the first screen is built.
+// Until then a save would write the in-memory DEFAULTS over the user's data, and a
+// snapshot would render with the wrong theme/language.
+let stateLoaded = false, booted = false;
 function writeLocalState() {
+  if (!stateLoaded) return;
   const slice = {}; PERSIST_KEYS.forEach((k) => { slice[k] = state[k]; });
   if (hasChromeStore) chrome.storage.local.set({ [STORE_KEY]: slice });
   else { try { localStorage.setItem(STORE_KEY, JSON.stringify(slice)); } catch (_) {} }
@@ -717,11 +753,12 @@ function writeSyncMirror() {
   let n = 0;
   for (let i = 0; i < json.length; i += SYNC_PART_CHARS) items[SYNC_PART + (n++)] = { t, d: json.slice(i, i + SYNC_PART_CHARS) };
   items[SYNC_META] = { syncedAt: t, n };
-  state.lastSyncApplied = t;   // our own write is, by definition, applied here
-  writeLocalState();
   try {
     chrome.storage.sync.set(items, () => {
       if (chrome.runtime && chrome.runtime.lastError) { lastSyncBody = ''; return; }   // try again on the next save
+      // Our own write is, by definition, applied here — but only once it landed:
+      // marking it earlier could hide a remote write stamped just before it.
+      if (!(state.lastSyncApplied > t)) { state.lastSyncApplied = t; writeLocalState(); }
       // Drop parts left over from an earlier, longer payload.
       chrome.storage.sync.get(null, (all) => {
         void (chrome.runtime && chrome.runtime.lastError);
@@ -744,10 +781,10 @@ function readSyncMirror() {
         let json = '';
         for (let i = 0; i < meta.n; i++) {
           const part = all[SYNC_PART + i];
-          if (!part || part.t !== meta.syncedAt || typeof part.d !== 'string') return resolve(null);
+          if (!part || part.t !== meta.syncedAt || typeof part.d !== 'string') return resolve({ incomplete: true });
           json += part.d;
         }
-        try { resolve({ syncedAt: meta.syncedAt, json, body: JSON.parse(json) }); } catch (_) { resolve(null); }
+        try { resolve({ syncedAt: meta.syncedAt, json, body: JSON.parse(json) }); } catch (_) { resolve({ incomplete: true }); }
       });
     } catch (_) { resolve(null); }
   });
@@ -803,7 +840,11 @@ function applySyncMirror(m) {
 // popup closed, or no mirror yet), write it now.
 async function bootSync() {
   if (!hasChromeSync) return;
-  const m = await readSyncMirror();
+  let m = await readSyncMirror();
+  // A mirror whose parts disagree is another machine's write still propagating:
+  // give it a moment rather than writing this machine's (older) lists over it.
+  for (let i = 0; i < 2 && m && m.incomplete; i++) { await new Promise((r) => setTimeout(r, 900)); m = await readSyncMirror(); }
+  if (m && m.incomplete) { syncReady = true; lastSyncBody = JSON.stringify(syncBody()); return; }
   const applied = applySyncMirror(m);
   syncReady = true;
   if (applied) { savePersisted(); return; }
@@ -939,7 +980,7 @@ if (hasRuntime && chrome.runtime.onMessage) {
   chrome.runtime.onMessage.addListener((msg) => {
     // Guard the whole snapshot path: a render error in any single patch must not
     // abort the rest, or audio controls silently stop reflecting playback.
-    if (msg && msg.channel === 'playback') { try { applySnapshot(msg.snapshot); } catch (e) { console.error('applySnapshot failed:', e); } }
+    if (msg && msg.channel === 'playback' && booted) { try { applySnapshot(msg.snapshot); } catch (e) { console.error('applySnapshot failed:', e); } }
   });
 }
 
@@ -1057,7 +1098,7 @@ function fmt(x) { x = Math.max(0, Math.floor(x)); const m = Math.floor(x / 60), 
 function initials(n) { const p = String(n || '').replace(/\(.*\)/, '').trim().split(/\s+/).filter(Boolean); if (!p.length) return '?'; return (((p[0] || '')[0] || '') + ((p[p.length - 1] || '')[0] || '')).toUpperCase() || '?'; }
 function reciterName() { return reciterLabel(reciterById(state.reciterId)); }
 function reciterInitials() { return reciterInitialsFor(reciterById(state.reciterId)); }
-function chapterName(ch) { return state.appLang === 'Arabic' ? (ch.arabic || ch.name) : ch.name; }
+function chapterName(ch) { return (state.appLang === 'Arabic' || state.appLang === 'Urdu') ? (ch.arabic || ch.name) : ch.name; }
 function surahName() { const c = chapterByNum(state.surahNum); return c ? chapterName(c) : ''; }
 // Footnote markers (<sup foot_note=…>1</sup>, in ~30% of English/French verses)
 // go with their digits — stripping only the tags left "Alif, Lām, Meem.1".
@@ -1083,14 +1124,15 @@ function normSearch(s) {
   return String(s || '')
     .toLowerCase()
     .replace(/[ً-ْٰـ]/g, '')            // diacritics, dagger alef, tatweel
-    .replace(/[أإآٱ]/g, 'ا').replace(/[ىئ]/g, 'ي').replace(/ؤ/g, 'و').replace(/ة/g, 'ه')
+    .replace(/[أإآٱ]/g, 'ا').replace(/[ىئیۍې]/g, 'ي').replace(/ؤ/g, 'و').replace(/[ةہۃھ]/g, 'ه').replace(/ک/g, 'ك')
     .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
-    .replace(/[-'’ʻ`]/g, '');
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/[\s\-'’ʻ`.,]/g, '');
 }
 // Shared normalized matchers for every search box (browse + both pickers).
 // `q` must already be normSearch()'d by the caller.
-function reciterMatches(r, q) { return !q || normSearch(reciterLabel(r)).includes(q) || normSearch(r.en).includes(q); }
-function surahMatches(s, q) { return !q || normSearch(s.name).includes(q) || (s.arabic && normSearch(s.arabic).includes(q)) || s.num === q; }
+function reciterMatches(r, q) { return !q || [reciterLabel(r), r.en, r.ar, r.ur, r.fr].some((n) => n && normSearch(n).includes(q)); }
+function surahMatches(s, q) { return !q || s.num === q || normSearch(s.name).includes(q) || (s.arabic && normSearch(s.arabic).includes(q)); }
 
 // Catalogue gaps (catalog.js): Quran.com has no audio for some reciter/surah pairs.
 function surahAvailable(reciterId, surahNum) { return typeof QuranCatalog === 'undefined' || QuranCatalog.surahAvailable(reciterId, surahNum); }
@@ -1128,7 +1170,7 @@ function el(tag, style, props) {
       if (props.tabbable !== false) {
         n.setAttribute('tabindex', '0');
         if (!props.role) n.setAttribute('role', 'button');
-        n.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); props[k](e); } });
+        n.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === n) { e.preventDefault(); e.stopPropagation(); n.click(); } });
       }
     }
     else if (k === 'onInput') n.addEventListener('input', props[k]);
@@ -1158,20 +1200,26 @@ function frag(html) { const t = document.createElement('template'); t.innerHTML 
 /* ----------------------------------------------------------------------------
  * Verse loading (for the live ayah card)
  * -------------------------------------------------------------------------- */
+let versesReq = 0;
 async function ensureVerses() {
   if (state.versesSurah === state.surahNum && state.verses.length) { patchAyahCard(); return; }
-  state.versesSurah = state.surahNum; state.verses = [];
+  state.versesSurah = state.surahNum; state.verses = []; state.versesError = false;
   patchAyahCard();
   const lang = verseLangByName(state.verseLang);
   const tParam = lang.tid ? `&translations=${lang.tid}` : '';
+  const myReq = ++versesReq;
   try {
     const v = await fetchJSON(`https://api.quran.com/api/v4/verses/by_chapter/${state.surahNum}?language=en&fields=text_uthmani${tParam}&per_page=300`);
-    if (state.versesSurah !== state.surahNum) return; // a newer surah was selected
+    if (myReq !== versesReq || state.versesSurah !== state.surahNum) return; // a newer surah / language was asked for
     state.verses = v.verses.map((vv) => ({
       n: vv.verse_number, key: vv.verse_key, arabic: (vv.text_uthmani || '').trim(),
       translation: lang.tid && vv.translations && vv.translations[0] ? stripHtml(vv.translations[0].text) : ''
     }));
-  } catch (_) {}
+    state.versesError = false;
+  } catch (_) {
+    if (myReq !== versesReq) return;
+    if (state.versesSurah === state.surahNum) state.versesError = true;
+  }
   patchAyahCard();
 }
 function reloadVerses() { state.versesSurah = null; ensureVerses(); }
@@ -1380,6 +1428,7 @@ function play({ reciterId, surahNum }) {
   // user picks a reciter straight from the live screen.
   state.isLive = false; state.lastRadio = false; state.listId = null;
   state.status = 'loading'; state.hasPlayed = true;
+  state.prevReciterId = state.reciterId;   // the player is built for this source below — no second rebuild on its first snapshot
   savePersisted();
   sendSourceCmd('play', { reciterId: state.reciterId, surahNum: state.surahNum, meta: currentTrackMeta(), ...settingsPayload() });
   ensureVerses();
@@ -1512,8 +1561,8 @@ function miniPlayerBar() {
   const isLocal = isLocalId(state.reciterId);
   const localU = isLocal ? uploadById(state.reciterId) : null;
   // Calm: a floating rounded card docked above the tab bar.
-  const bar = el('div', `position:relative;overflow:hidden;display:flex;align-items:center;gap:12px;margin:6px 12px 0;padding:8px 10px 10px 8px;border-radius:18px;background:${c.panel};box-shadow:${floatShadow()};cursor:pointer;flex:none;`, { onClick: () => go('player') });
-  bar.classList.add('hoverable');
+  const bar = el('div', `position:relative;overflow:hidden;display:flex;align-items:center;gap:12px;margin:6px 12px 0;padding:8px 10px 10px;padding-inline-start:8px;border-radius:18px;background:${c.panel};box-shadow:${floatShadow()};cursor:pointer;flex:none;`, { onClick: () => go('player') });
+  bar.classList.add('hoverable', 'qminibar');
   // Slim progress line along the card's bottom edge (none for live radio).
   const track = el('div', `position:absolute;left:14px;right:14px;bottom:0;height:2px;border-radius:2px;background:${c.track};overflow:hidden;direction:ltr;`);
   const fillPct = (!state.isLive && state.duration ? Math.min(100, state.elapsed / state.duration * 100) : 0).toFixed(2) + '%';
@@ -1622,14 +1671,21 @@ function removeFavoriteEntry(f) {
 // `existingIds`: Set of the upload ids that exist, or null when the uploads DB
 // couldn't be read. With null nothing is pruned — a transient IndexedDB failure at
 // boot used to strip every My Telawat entry from favorites, permanently.
+// A structurally usable entry: an upload id, or a numeric reciter + surah 1–114.
+function validEntry(e) {
+  if (!e || typeof e !== 'object') return false;
+  if (e.kind === 'local') return typeof e.uploadId === 'string' && !!e.uploadId;
+  const n = Number(e.surahNum);
+  return typeof e.reciterId === 'number' && n >= 1 && n <= 114 && String(n) === String(e.surahNum);
+}
 async function migrateFavorites(existingIds) {
   let changed = false;
-  const raw = state.favorites || [];
+  const raw = Array.isArray(state.favorites) ? state.favorites : [];
   state.favorites = raw.filter((f) => f && typeof f === 'object').map((f) => {
     if (f.kind) return f;
     changed = true; // legacy bare {reciterId, surahNum} -> builtin
     return { kind: 'builtin', reciterId: f.reciterId, surahNum: String(f.surahNum) };
-  });
+  }).filter(validEntry);
   if (state.favorites.length !== raw.length) changed = true;   // dropped corrupt entries
   if (existingIds) {
     const before = state.favorites.length;
@@ -1651,7 +1707,7 @@ function favToPlayItem(f) {
   const ch = chapterByNum(f.surahNum);
   return {
     reciterId: f.reciterId, surahNum: String(f.surahNum),
-    title: ch ? L().surahLabel(chapterName(ch)) : 'Surah ' + f.surahNum,
+    title: L().surahLabel(ch ? chapterName(ch) : f.surahNum),
     artist: reciterLabel(reciterById(f.reciterId))
   };
 }
@@ -1702,6 +1758,7 @@ function toggleSelectEntry(entry) {
   // so scrolling position is kept while toggling many items.
   if (refs.selBar) updateSelectBar();
   // Lightweight: rebuild the list region only (keeps the search box + scroll bar).
+  [refs.pickSurahList, refs.pickReciterList].forEach((l) => l && l.classList.remove('qstagger'));
   if (refs.selListFill) refs.selListFill();
 }
 // The selected entries, in selection order, still resolvable (drops dead ones).
@@ -1802,6 +1859,7 @@ async function migratePlaylists(existingIds) {
     .map((p) => {
       const items = (Array.isArray(p.items) ? p.items : [])
         .map((e) => (e && e.kind) ? e : (e && e.uploadId ? { kind: 'local', uploadId: e.uploadId } : { kind: 'builtin', reciterId: e && e.reciterId, surahNum: String(e && e.surahNum) }))
+        .filter(validEntry)
         .filter((e) => e.kind !== 'local' || !existing || existing.has(e.uploadId));
       return { id: String(p.id || ('pl_' + Math.max(1, state.playlists.length))), name: String(p.name || L().playlistDefault(1)), items };
     });
@@ -1851,7 +1909,7 @@ async function storeOneUpload(file, customName) {
   if (!looksAudio) return { ok: false, code: 'NOT_AUDIO' };
   const decodable = await canDecode(file).catch(() => false);
   if (!decodable) return { ok: false, code: 'NOT_AUDIO' };
-  const name = (customName && customName.trim()) || (file.name || 'Recitation').replace(/\.[^.]+$/, '');
+  const name = (customName && customName.trim()) || (file.name || L().myTelawat).replace(/\.[^.]+$/, '');
   try {
     await TelawatDB.addUpload({ name, blob: file, mime: file.type, sizeBytes: file.size });
     return { ok: true };
@@ -1938,6 +1996,7 @@ function playPlaylist(id, startIndex) {
   const entries = playlistItems(id);
   if (!entries || !entries.length) { flash(L().emptyFavoritesMsg); return; }
   const idx = Math.min(Math.max(0, startIndex || 0), entries.length - 1);
+  if (startIndex != null && !favToPlayItem(entries[idx])) { flash(L().telawaMissing); return; }
   // Resolve each entry (built-in or local upload) to its playable {reciterId,
   // surahNum}, dropping any local entry whose upload was deleted. Keep the clicked
   // index aligned to the resolved list.
@@ -1977,6 +2036,7 @@ function playPlaylist(id, startIndex) {
   state.elapsed = 0; state.duration = 0; state.curAyahKey = null; state.playing = true;
   state.isLive = false; state.lastRadio = false;
   state.status = 'loading'; state.hasPlayed = true;
+  state.prevReciterId = state.reciterId;
   savePersisted();
   state.listId = id;
   sendSourceCmd('playPlaylist', { playlist: list, index: startAt, listId: id, ...settingsPayload() });
@@ -2090,6 +2150,7 @@ function tabBarNode() {
   const item = (key, icon, label, onClick) => {
     const on = active === key;
     const f = el('div', `flex:1;min-width:0;height:48px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;border-radius:16px;cursor:pointer;background:${on ? c.accentSoft : 'transparent'};color:${on ? c.accentText : c.faint};font-size:10.5px;font-weight:600;transition:background-color .18s ease;`, { onClick: () => { if (!on) onClick(); } });
+    if (on) f.setAttribute('aria-current', 'page');
     f.classList.add('hoverable', 'qrow');
     f.appendChild(svg(icon));
     f.appendChild(el('span', 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;', { text: label }));
@@ -2102,6 +2163,7 @@ function tabBarNode() {
   return wrap;
 }
 
+let lastBuiltScreen = null;
 function buildScreen() {
   refs = {};
   const app = appRoot();
@@ -2114,12 +2176,18 @@ function buildScreen() {
   // (consumed by the .qscroll / :focus-visible rules in popup.html).
   app.style.setProperty('--scrollThumb', state.theme === 'dark' ? '#2a3034' : '#d3d9d6');
   app.style.setProperty('--focusRing', c.accent);
+  app.style.setProperty('--rowHover', state.theme === 'dark' ? 'rgba(255,255,255,0.05)' : 'rgba(20,30,25,0.05)');
   app.dir = t.rtl ? 'rtl' : 'ltr';
   // Screen readers pick their voice from <html lang>.
   if (document.documentElement) document.documentElement.lang = APP_LANG_CODES[state.appLang] || 'en';
   // theme-boot.js paints this colour before popup.js even runs, so a light-theme
   // user no longer sees the dark default flash on every open.
   try { localStorage.setItem('quranifyBootBg', c.bg); } catch (_) {}
+  // An open sheet survives an in-place rebuild of the SAME screen (an upload batch
+  // finishing, a snapshot flip); navigating to another screen still closes it.
+  const keepSheets = state.screen === lastBuiltScreen ? ['modalSheet', 'sleepSheet'].map((id) => document.getElementById(id)).filter(Boolean) : [];
+  keepSheets.forEach((s) => s.remove());
+  lastBuiltScreen = state.screen;
   app.innerHTML = '';
 
   // A screen-change transition class is applied only when navigation set a direction
@@ -2165,6 +2233,7 @@ function buildScreen() {
 
   // toast layer (persistent across patches) — a polite live region, so confirmations,
   // errors and volume changes are announced by screen readers too.
+  keepSheets.forEach((s) => app.appendChild(s));
   const toast = el('div', '', { role: 'status', 'aria-live': 'polite' });
   toast.id = 'toast';
   app.appendChild(toast);
@@ -2187,20 +2256,21 @@ function reciterRowNode(r, colorIdx, big, onTap, addEntry, unavailable) {
   const selecting = state.selectMode && addEntry;
   const selected = selecting && state.selKeys.indexOf(entryKey(addEntry)) >= 0;
   const tap = unavailable ? (() => flash(L().notAvailable)) : selecting ? (() => toggleSelectEntry(addEntry)) : (onTap ? (() => onTap(r)) : (() => goPickSurah(r.id)));
-  const row = el('div', `display:flex;align-items:center;gap:12px;padding:10px 12px;margin-bottom:4px;border-radius:13px;cursor:${unavailable ? 'default' : 'pointer'};background:${selected ? c.accentSoft : (r.id === state.reciterId ? c.accentSoft : 'transparent')};${unavailable ? 'opacity:0.45;' : ''}`, { onClick: tap });
+  const isNow = nowMarkOn() && r.id === state.reciterId && !isLocalId(state.reciterId);
+  const row = el('div', `display:flex;align-items:center;gap:10px;padding:10px 12px;padding-inline:12px 6px;margin-bottom:4px;border-radius:13px;cursor:${unavailable ? 'default' : 'pointer'};background:${selected || isNow ? c.accentSoft : 'transparent'};${unavailable ? 'opacity:0.45;' : ''}`, { onClick: tap });
   if (unavailable) row.setAttribute('aria-disabled', 'true');
   else row.classList.add('hoverable', 'qrow');
   row.appendChild(avatarArtNode(colorIdx, size, fs, reciterInitialsFor(r)));
-  row.appendChild(el('div', `flex:1;min-width:0;font-size:15px;font-weight:600;color:${c.text};`, { text: reciterLabel(r) }));
+  row.appendChild(el('div', `flex:1;min-width:0;font-size:14.5px;font-weight:600;line-height:1.3;color:${c.text};`, { text: reciterLabel(r) }));
   if (unavailable) { row.appendChild(el('div', `flex:none;font-size:11.5px;font-weight:600;color:${c.faint};`, { text: L().unavailableShort })); return row; }
   if (selecting) { row.appendChild(checkboxNode(selected)); return row; }
   // Addable rows (a concrete reciter+surah) get a small "+" before the play/chevron.
   if (addEntry) row.appendChild(addEntryButton(addEntry));
-  const trail = el('div', `width:34px;height:34px;display:flex;align-items:center;justify-content:center;flex:none;color:${onTap ? c.accent : c.faint};`);
+  const trail = el('div', `width:28px;height:34px;display:flex;align-items:center;justify-content:center;flex:none;color:${c.faint};`);
   // The active reciter's row shows the now-playing bars; otherwise a play icon
   // when tapping plays now (reciter picker) or a forward chevron when it opens
   // the surah list. ICON.back flipped (flip=true in LTR) points right; RTL leaves it left.
-  if (r.id === state.reciterId && !isLocalId(state.reciterId)) trail.appendChild(nowPlayingGlyph());
+  if (isNow) trail.appendChild(nowPlayingGlyph());
   else trail.appendChild(svg(onTap ? ICON.playFill(15) : ICON.back(!L().rtl)));
   row.appendChild(trail);
   return row;
@@ -2208,7 +2278,7 @@ function reciterRowNode(r, colorIdx, big, onTap, addEntry, unavailable) {
 // A "+" button that opens the add-to-playlist picker for a single concrete entry.
 function addEntryButton(entry) {
   const c = T();
-  const b = el('div', `width:34px;height:34px;border-radius:9px;display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer;color:${c.sub};`, { title: L().tipAddToPlaylist, onClick: (e) => { e.stopPropagation(); addToPlaylistSheet([entry]); } });
+  const b = el('div', `width:32px;height:34px;border-radius:9px;display:flex;align-items:center;justify-content:center;flex:none;cursor:pointer;color:${c.sub};`, { title: L().tipAddToPlaylist, onClick: (e) => { e.stopPropagation(); addToPlaylistSheet([entry]); } });
   b.classList.add('hoverable', 'qact'); b.appendChild(svg(ICON.addToPlaylist(20)));
   return b;
 }
@@ -2216,7 +2286,7 @@ function addEntryButton(entry) {
 function checkboxNode(on) {
   const c = T();
   const box = el('div', `width:26px;height:26px;border-radius:8px;display:flex;align-items:center;justify-content:center;flex:none;border:1.8px solid ${on ? c.accent : c.line2};background:${on ? c.accent : 'transparent'};`);
-  if (on) box.appendChild(svg(ICON.check('#fff')));
+  if (on) box.appendChild(svg(ICON.check(onAccent())));
   return box;
 }
 // onPlay (optional): overrides the tap action. The surah PICKER passes one to play
@@ -2242,7 +2312,7 @@ function surahRowNode(ch, onPlay, addEntry, unavailable) {
   row.appendChild(mid);
   if (selecting) { row.appendChild(checkboxNode(selected)); return row; }
   // Right-side Arabic name is redundant when the title is already shown in Arabic.
-  if (state.appLang !== 'Arabic') row.appendChild(el('div', `font-family:'Amiri Quran','Amiri',serif;font-size:21px;color:${c.accentText};flex:none;`, { text: ch.arabic, lang: 'ar' }));
+  if (state.appLang !== 'Arabic' && state.appLang !== 'Urdu') row.appendChild(el('div', `font-family:'Amiri Quran','Amiri',serif;font-size:21px;color:${c.sub};flex:none;`, { text: ch.arabic, lang: 'ar', dir: 'rtl' }));
   if (addEntry) row.appendChild(addEntryButton(addEntry));
   return row;
 }
@@ -2312,13 +2382,13 @@ function radioScreen() {
 function stationRowNode(st) {
   const c = T(), t = L();
   const onAir = state.isLive && currentStation().id === st.id;
-  const row = el('div', `display:flex;align-items:center;gap:12px;padding:9px 12px;margin-bottom:4px;border-radius:13px;cursor:pointer;background:${onAir ? c.accentSoft : 'transparent'};`, { onClick: () => playRadio(st.id) });
+  const row = el('div', `display:flex;align-items:center;gap:12px;padding:9px 12px;padding-inline:12px 8px;margin-bottom:4px;border-radius:13px;cursor:pointer;background:${onAir ? c.accentSoft : 'transparent'};`, { onClick: () => playRadio(st.id) });
   row.classList.add('hoverable', 'qrow');
   // A reciter's stream wears that reciter's avatar art (with a small red live dot);
   // other stations get the red broadcast tile the radio uses everywhere else.
   row.appendChild(stationArtNode(st, 44, st.reciter != null ? 22 : 11));
   row.appendChild(el('div', `flex:1;min-width:0;font-size:14.5px;font-weight:600;color:${c.text};`, { text: stationLabel(st) }));
-  const trail = el('div', `width:34px;height:34px;display:flex;align-items:center;justify-content:center;flex:none;color:${c.accent};`);
+  const trail = el('div', `width:28px;height:34px;display:flex;align-items:center;justify-content:center;flex:none;color:${c.faint};`);
   trail.appendChild(onAir ? nowPlayingGlyph() : svg(ICON.playFill(15)));
   row.appendChild(trail);
   return row;
@@ -2327,7 +2397,7 @@ function stationRowNode(st) {
 // A small red NEW / جديد pill, for the radio entries until the stations list has
 // been opened once (state.stationsSeen).
 function newBadge() {
-  return el('span', 'flex:none;padding:2px 7px;border-radius:10px;background:#e0483b;color:#fff;font-size:10.5px;font-weight:800;letter-spacing:0.4px;line-height:1.45;', { text: L().radioBadge });
+  return el('span', `flex:none;padding:2px 7px;border-radius:10px;background:${DANGER};color:#fff;font-size:10.5px;font-weight:800;${L().rtl ? '' : 'letter-spacing:0.4px;'}line-height:1.45;`, { text: L().radioBadge });
 }
 
 // A single shortcut tile: icon chip + label side by side, on a soft card (one
@@ -2562,9 +2632,9 @@ function openStreakSheet() {
   const c = T(), t = L();
   const app = appRoot();
   closeModalSheet();
-  const overlay = el('div', 'position:absolute;inset:0;background:rgba(5,15,10,0.5);display:flex;align-items:flex-end;z-index:21;animation:qfade .15s ease;', { onClick: closeModalSheet, tabbable: false });
+  const overlay = el('div', 'position:absolute;inset:0;background:' + sheetDim() + ';display:flex;align-items:flex-end;z-index:21;animation:qfade .15s ease;', { onClick: closeModalSheet, tabbable: false });
   overlay.classList.add('qdim');
-  const sheet = el('div', `width:100%;background:${c.panel};border-radius:20px 20px 0 0;padding:20px 18px 22px;box-shadow:0 -8px 30px rgba(0,0,0,0.4);`, { onClick: (e) => e.stopPropagation(), tabbable: false });
+  const sheet = el('div', `width:100%;background:${c.panel};border-radius:24px 24px 0 0;padding:20px 18px 22px;box-shadow:${sheetShadow()};`, { onClick: (e) => e.stopPropagation(), tabbable: false });
   sheet.classList.add('qsheet');
   sheet.appendChild(el('div', `width:38px;height:4px;border-radius:4px;background:${c.line2};margin:0 auto 16px;`));
   sheet.appendChild(el('div', `font-size:16px;font-weight:700;color:${c.text};`, { text: t.streakTitle }));
@@ -2700,7 +2770,9 @@ function homeScreen() {
   root.appendChild(searchWrap);
 
   const scroll = el('div', 'flex:1;overflow-y:auto;padding:16px 20px 8px;'); scroll.className = 'qscroll qfademask qstagger';
-  const sectionHeading = (txt, mt) => catHeading(txt, mt);
+  // Home's own sections (Continue listening, Live radio, Reciters) read a step
+  // above the reciter category labels inside them. The label stays firstChild.
+  const sectionHeading = (txt, mt) => { const h = catHeading(txt, mt); const lab = h.firstChild; lab.style.fontSize = '16px'; lab.style.fontWeight = '700'; lab.style.color = c.text; lab.style.letterSpacing = t.rtl ? '0' : '-0.2px'; lab.setAttribute('role', 'heading'); lab.setAttribute('aria-level', '2'); return h; };
 
   // Order: what you were listening to comes FIRST, then the Friday Al-Kahf card,
   // the shortcuts, the streak, the radio card, and the reciter list.
@@ -2765,7 +2837,7 @@ function stationArtNode(st, size, radius) {
     const wrap = el('div', 'position:relative;flex:none;');
     wrap.appendChild(avatarArtNode(reciterIndex(st.reciter), size, Math.round(size * 0.32), reciterInitialsFor(reciterById(st.reciter)), r + 'px'));
     const dot = Math.max(9, Math.round(size * 0.18));
-    wrap.appendChild(el('span', `position:absolute;bottom:-2px;inset-inline-end:-2px;width:${dot}px;height:${dot}px;border-radius:50%;background:#e0483b;border:2px solid ${T().panel2};`));
+    wrap.appendChild(el('span', `position:absolute;bottom:-2px;inset-inline-end:-2px;width:${dot}px;height:${dot}px;border-radius:50%;background:${LIVE_RED};border:2px solid ${T().bg};`));
     return wrap;
   }
   const tile = el('div', `width:${size}px;height:${size}px;border-radius:${r}px;flex:none;background:linear-gradient(150deg, #c4473a 0%, #7f2a22 100%);display:flex;align-items:center;justify-content:center;color:#fff;`);
@@ -2800,7 +2872,7 @@ function nowCardNode() {
   const fill = el('div', `height:100%;border-radius:2px;background:${c.accent};width:${(state.duration ? Math.min(100, state.elapsed / state.duration * 100) : 0).toFixed(2)}%;transition:width .25s linear;`);
   track.appendChild(fill); prog.appendChild(track);
   const times = el('div', `display:flex;justify-content:space-between;margin-top:7px;font-size:12px;color:${c.faint};font-variant-numeric:tabular-nums;direction:ltr;`);
-  const tEl = el('span', ''), tLeft = el('span', '');
+  const tEl = el('span', ''), tLeft = el('span', '', { dir: 'auto' });
   times.appendChild(tEl); times.appendChild(tLeft); prog.appendChild(times);
   card.appendChild(prog);
   refs.homeAvatar = art; refs.homeName = title; refs.homeSurah = sub; refs.homeBtn = btn;
@@ -2899,10 +2971,18 @@ function headerSimple(title, onBack, actions) {
   // tactile bordered back chip. No close-X — the persistent tab bar's Home tab is
   // always one tap away, so a second "leave" affordance is just clutter.
   // The khatam lattice tiles over the wash — quiet Islamic texture on every header.
-  const head = el('div', `display:flex;align-items:center;gap:10px;padding:14px 16px 10px;`);
-  const back = el('div', `width:36px;height:36px;border-radius:18px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.text};background:${c.panel2};box-shadow:${cardShadow()};flex:none;`, { title: t.tipBack, onClick: onBack }); back.classList.add('hoverable'); back.appendChild(svg(ICON.back(t.rtl)));
-  head.appendChild(back);
-  head.appendChild(el('div', `flex:1;font-size:20px;font-weight:700;letter-spacing:-0.4px;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: title }));
+  // With no onBack (a tab root: Browse, Playlists, My Telawat) there's no back
+  // chip — the tab bar is the navigation there — and the title sits at the
+  // home wordmark's size and inset.
+  const root = !onBack;
+  const head = el('div', `display:flex;align-items:center;gap:10px;min-height:64px;padding:14px 16px 10px;${root ? 'padding-inline-start:20px;' : ''}`);
+  if (!root) {
+    const back = el('div', `width:36px;height:36px;border-radius:18px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.text};background:${c.panel2};box-shadow:${cardShadow()};flex:none;`, { title: t.tipBack, onClick: onBack }); back.classList.add('hoverable'); back.appendChild(svg(ICON.back(t.rtl)));
+    head.appendChild(back);
+  }
+  const ttl = el('div', `flex:1;min-width:0;font-size:${root ? 24 : 20}px;font-weight:700;letter-spacing:${t.rtl ? 0 : -0.5}px;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: title, role: 'heading', 'aria-level': '1' });
+  head.appendChild(ttl);
+  head._title = ttl;
   (actions || []).forEach((a) => head.appendChild(a));
   return head;
 }
@@ -2936,8 +3016,6 @@ function selectableHeader(title, onBack, context) {
   head.appendChild(el('div', `flex:1;font-size:20px;font-weight:700;letter-spacing:-0.4px;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: title }));
   const sel = el('div', `padding:8px 14px;border-radius:18px;cursor:pointer;color:${c.text};background:${c.panel2};box-shadow:${cardShadow()};font-size:13.5px;font-weight:600;flex:none;`, { text: t.select, onClick: () => enterSelectMode(context) }); sel.classList.add('hoverable');
   head.appendChild(sel);
-  const close = el('div', `width:34px;height:34px;border-radius:12px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${c.faint};flex:none;`, { title: t.tipClose, onClick: () => go('home') }); close.classList.add('hoverable'); close.appendChild(svg(ICON.close));
-  head.appendChild(close);
   return head;
 }
 
@@ -2946,9 +3024,10 @@ function selectableHeader(title, onBack, context) {
 // the (hidden in select mode) footer.
 function selectBar(context) {
   const c = T(), t = L();
-  const bar = el('div', `display:flex;align-items:center;gap:12px;margin:6px 12px 12px;padding:10px 10px 10px 16px;border-radius:22px;background:${c.panel};box-shadow:${floatShadow()};`);
+  const bar = el('div', `display:flex;align-items:center;gap:12px;margin:6px 12px 12px;padding:10px;padding-inline-start:16px;border-radius:22px;background:${c.panel};box-shadow:${floatShadow()};`);
+  bar.classList.add('qselbar');
   refs.selBar = bar;
-  const label = el('div', `flex:1;font-size:13.5px;font-weight:600;color:${c.sub};`, { text: state.selKeys.length ? t.selectedCount(state.selKeys.length) : t.selectToAdd });
+  const label = el('div', `flex:1;min-width:0;font-size:13.5px;font-weight:600;color:${c.sub};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: state.selKeys.length ? t.selectedCount(state.selKeys.length) : t.selectToAdd });
   refs.selBarLabel = label;
   bar.appendChild(label);
   const add = el('div', `padding:11px 18px;border-radius:22px;font-size:14.5px;font-weight:600;cursor:pointer;display:flex;align-items:center;gap:8px;background:${state.selKeys.length ? c.text : c.raise};color:${state.selKeys.length ? c.bg : c.faint};`, { onClick: () => {
@@ -2970,14 +3049,14 @@ function updateSelectBar() {
 function browseScreen() {
   const c = T(), t = L();
   const root = el('div', 'display:flex;flex-direction:column;min-height:0;height:100%;');
-  root.appendChild(headerSimple(t.browse, () => go('home')));
+  root.appendChild(headerSimple(t.browse, null));
 
   // Reciters / Surahs as a segmented control (the selected half is raised).
   const tabsWrap = el('div', 'padding:2px 16px 0;');
-  const tabs = el('div', `display:flex;gap:4px;padding:4px;border-radius:16px;background:${c.raise};`);
+  const tabs = el('div', `display:flex;gap:4px;padding:4px;border-radius:16px;background:${segTrackBg()};`, { role: 'tablist' });
   const seg = (key, label) => {
     const on = state.tab === key;
-    const b = el('div', `flex:1;text-align:center;padding:9px 0;border-radius:12px;font-size:14px;font-weight:600;cursor:pointer;color:${on ? c.text : c.sub};background:${on ? c.panel2 : 'transparent'};box-shadow:${on ? (state.theme === 'dark' ? '0 1px 3px rgba(0,0,0,0.4)' : '0 1px 3px rgba(20,30,25,0.12)') : 'none'};`, { text: label, onClick: () => { if (state.tab === key) return; state.tab = key; state.search = ''; buildScreen(); } });
+    const b = el('div', `flex:1;text-align:center;padding:9px 0;border-radius:12px;font-size:14px;font-weight:600;cursor:pointer;color:${on ? c.text : c.sub};background:${on ? segOnBg() : 'transparent'};box-shadow:${on ? segOnShadow() : 'none'};`, { text: label, role: 'tab', 'aria-selected': on ? 'true' : 'false', onClick: () => { if (state.tab === key) return; state.tab = key; state.search = ''; buildScreen(); } });
     b.classList.add('hoverable');
     return b;
   };
@@ -3006,7 +3085,7 @@ function browseScreen() {
 // Wrap a built browse row so tapping it ALSO records the pick in recent history
 // (the row's own onClick — which calls play() — still fires; we just add to it).
 function recordOnPick(node, kind, value) {
-  node.addEventListener('click', () => pushRecent(kind, value));
+  node.addEventListener('click', () => { if (!state.selectMode && node.getAttribute('aria-disabled') !== 'true') pushRecent(kind, value); });
   return node;
 }
 // Horizontal, scrollable category chips for the browse Reciters tab. Selecting one
@@ -3020,7 +3099,7 @@ function catChipRow() {
     const active = state.browseCat === key;
     // Active chip is always white-on-accent: the light theme's accents are dark
     // enough for white, and its accentText on the accent fill was near-invisible.
-    const chip = el('div', `flex:none;padding:8px 15px;border-radius:18px;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap;color:${active ? c.bg : c.sub};background:${active ? c.text : c.panel2};box-shadow:${active ? 'none' : cardShadow()};`, { text: label, onClick: () => { state.browseCat = key; refs.catChips && refreshCatChips(); patchBrowseList(); } });
+    const chip = el('div', `flex:none;padding:8px 15px;border-radius:18px;font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap;color:${active ? c.bg : c.sub};background:${active ? c.text : c.panel2};box-shadow:${active ? 'none' : cardShadow()};`, { text: label, 'aria-pressed': active ? 'true' : 'false', onClick: () => { state.browseCat = key; refs.catChips && refreshCatChips(); patchBrowseList(); } });
     chip.classList.add('qchip');
     return chip;
   };
@@ -3039,6 +3118,7 @@ function refreshCatChips() {
     chip.style.color = active ? c.bg : c.sub;
     chip.style.background = active ? c.text : c.panel2;
     chip.style.boxShadow = active ? 'none' : cardShadow();
+    chip.setAttribute('aria-pressed', active ? 'true' : 'false');
   });
 }
 function fillBrowseList() {
@@ -3058,7 +3138,7 @@ function fillBrowseList() {
       .forEach((ch) => list.appendChild(recordOnPick(surahRowNode(ch), 'surah', ch.num)));
   }
   // Searching but nothing matched: show a quiet empty state instead of a blank list.
-  if (q && list.childElementCount === before) list.appendChild(searchEmptyState());
+  if (q && list.childElementCount === before) list.appendChild(searchEmptyState(state.tab === 'reciters' ? 'reciter' : 'surah'));
 }
 // One empty-state component for every screen: a soft tile with the screen's
 // icon, a title, a line of guidance, and (optionally) the action that fills it.
@@ -3083,9 +3163,9 @@ function emptyState({ icon, title, sub, actionLabel, onAction, muted, pad }) {
   return wrap;
 }
 // Centered "no matches" block for an empty search result.
-function searchEmptyState() {
+function searchEmptyState(kind) {
   const t = L();
-  return emptyState({ icon: ICON.search(T().faint), title: t.noResults, sub: t.noResultsSub, muted: true });
+  return emptyState({ icon: ICON.search(T().faint), title: t.noResults, sub: kind === 'reciter' ? (t.noResultsSubReciter || t.noResultsSub) : t.noResultsSub, muted: true });
 }
 // Loading placeholders: neutral bars with a sweeping sheen (.qskel).
 function skelBar(width, height, extra) {
@@ -3188,6 +3268,7 @@ function fillPickSurahList() {
   chapters
     .filter((s) => surahMatches(s, q))
     .forEach((ch) => list.appendChild(recordOnPick(surahRowNode(ch, (c2) => play({ reciterId: rid, surahNum: c2.num }), { kind: 'builtin', reciterId: rid, surahNum: String(ch.num) }, !surahAvailable(rid, ch.num)), 'reciter', rid)));
+  if (q && !list.childElementCount) list.appendChild(searchEmptyState('surah'));
 }
 // Where the picker's Back goes: the screen the user came from (browse/home), else home.
 function pickSurahBackTarget() {
@@ -3201,6 +3282,8 @@ function pickSurahBackTarget() {
 // grouped reciter list; tapping a reciter plays {that reciter, that surah}.
 function pickReciterScreen() {
   const c = T(), t = L();
+  // Never render "Surah null": a picker opened without a chosen surah uses the current one.
+  if (!state.pickSurahNum || !chapterByNum(state.pickSurahNum)) state.pickSurahNum = String(state.surahNum || '1');
   const ch = chapterByNum(state.pickSurahNum) || { num: state.pickSurahNum, name: state.pickSurahNum, arabic: '', ayahs: 0 };
   const root = el('div', 'display:flex;flex-direction:column;min-height:0;height:100%;');
   root.appendChild(selectableHeader(t.chooseReciter, () => go(pickSurahBackTarget()), 'pickReciter'));
@@ -3222,7 +3305,7 @@ function pickReciterScreen() {
   const input = el('input', `flex:1;border:none;outline:none;background:transparent;font-family:inherit;font-size:14.5px;color:${c.text};`, { value: state.pickReciterSearch, placeholder: t.searchReciter, 'aria-label': t.searchReciter, onInput: (e) => { state.pickReciterSearch = e.target.value; refill(); } });
   sbox.appendChild(input); sb.appendChild(sbox); root.appendChild(sb);
 
-  const list = el('div', 'flex:1;overflow-y:auto;padding:4px 16px 14px;'); list.className = 'qscroll';
+  const list = el('div', 'flex:1;overflow-y:auto;padding:4px 16px 14px;'); list.className = 'qscroll qfademask qstagger';
   root.appendChild(list); refs.pickReciterList = list;
   refs.selListFill = fillPickReciterList;
   fillPickReciterList();
@@ -3244,6 +3327,7 @@ function fillPickReciterList() {
     (r) => ({ kind: 'builtin', reciterId: r.id, surahNum: String(sNum) }),  // addable entry
     (r) => !surahAvailable(r.id, sNum)                           // dim reciters without this surah
   );
+  if (q && !list.childElementCount) list.appendChild(searchEmptyState('reciter'));
 }
 
 /* ----------------------------------------------------------------------------
@@ -3253,7 +3337,7 @@ function fillPickReciterList() {
 function playlistsScreen() {
   const c = T(), t = L();
   const root = el('div', 'display:flex;flex-direction:column;min-height:0;height:100%;');
-  root.appendChild(headerSimple(t.playlists, () => go('home')));
+  root.appendChild(headerSimple(t.playlists, null));
 
   const scroll = el('div', 'flex:1;overflow-y:auto;padding:14px 16px 16px;'); scroll.className = 'qscroll qfademask qstagger';
 
@@ -3340,7 +3424,7 @@ function playlistHubRow(id, isFav) {
   }
   row.appendChild(tile);
   const mid = el('div', 'flex:1;min-width:0;');
-  mid.appendChild(el('div', `font-size:15px;font-weight:600;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: playlistName(id) }));
+  mid.appendChild(autoDir(el('div', `font-size:15px;font-weight:600;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: playlistName(id) })));
   mid.appendChild(el('div', `font-size:12.5px;color:${c.sub};margin-top:2px;`, { text: isFav ? (count ? t.playlistCount(count) : t.favoritesDesc) : t.playlistCount(count) }));
   row.appendChild(mid);
   const chev = el('div', `color:${c.faint};flex:none;display:flex;align-items:center;`); chev.appendChild(svg(ICON.chevron(20, t.rtl)));
@@ -3364,7 +3448,7 @@ function playlistEntryRow(id, f, idx) {
   if (isLocal) {
     const u = uploadById(f.uploadId);
     row.appendChild(uploadArtNode(44, 11));
-    mid.appendChild(el('div', `font-size:14.5px;font-weight:600;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: u ? u.name : L().telawaMissing }));
+    mid.appendChild(autoDir(el('div', `font-size:14.5px;font-weight:600;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: u ? u.name : L().telawaMissing })));
     mid.appendChild(el('div', `font-size:12.5px;color:${c.sub};margin-top:1px;`, { text: L().myTelawat }));
   } else {
     const r = reciterById(f.reciterId);
@@ -3375,8 +3459,7 @@ function playlistEntryRow(id, f, idx) {
   }
   row.appendChild(mid);
   // The entry that's currently the active source gets the now-playing bars.
-  if (curFavMatch(f)) row.appendChild(nowPlayingGlyph());
-  if (curFavMatch(f)) row.style.background = c.accentSoft;
+  if (nowMarkOn() && curFavMatch(f)) { row.appendChild(nowPlayingGlyph()); row.style.background = c.accentSoft; }
   // Remove control. Favorites uses the filled heart (unfavorite); user playlists
   // use a subtle minus/trash so it reads as "remove from THIS list" (not delete).
   // Removal is immediate but recoverable: the toast carries an Undo that puts the
@@ -3452,7 +3535,7 @@ function playlistDetailScreen() {
       });
     }));
   }
-  root.appendChild(headerSimple(playlistName(id), () => go('playlists'), actions));
+  { const h = headerSimple(playlistName(id), () => go('playlists'), actions); if (!isFav) autoDir(h._title); root.appendChild(h); }
 
   // "Play all" banner.
   const banner = el('div', `display:flex;align-items:center;gap:14px;margin:4px 16px 6px;padding:12px;border-radius:20px;background:${c.panel2};box-shadow:${cardShadow()};cursor:pointer;`, { onClick: () => playPlaylist(id, 0) });
@@ -3476,7 +3559,7 @@ function playlistDetailScreen() {
 function telawatScreen() {
   const c = T(), t = L();
   const root = el('div', 'display:flex;flex-direction:column;min-height:0;height:100%;');
-  root.appendChild(headerSimple(t.myTelawat, () => go('home')));
+  root.appendChild(headerSimple(t.myTelawat, null));
 
   const scroll = el('div', 'flex:1;overflow-y:auto;padding:14px 0 16px;'); scroll.className = 'qscroll qfademask qstagger';
 
@@ -3518,12 +3601,12 @@ function telawatScreen() {
 function telawaRowNode(u) {
   const c = T(), t = L();
   const fav = state.favorites.some((f) => f.kind === 'local' && f.uploadId === u.id);
-  const playing = isLocalId(state.reciterId) && state.reciterId === u.id;
+  const playing = nowMarkOn() && isLocalId(state.reciterId) && state.reciterId === u.id;
   const row = el('div', `display:flex;align-items:center;gap:12px;padding:10px 12px;margin-bottom:4px;border-radius:13px;cursor:pointer;background:${playing ? c.accentSoft : 'transparent'};`, { onClick: () => playUpload(u.id) });
   row.classList.add('hoverable', 'qrow');
   row.appendChild(uploadArtNode(44, 11));
   const mid = el('div', 'flex:1;min-width:0;');
-  mid.appendChild(el('div', `font-size:14.5px;font-weight:600;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: u.name }));
+  mid.appendChild(autoDir(el('div', `font-size:14.5px;font-weight:600;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: u.name })));
   mid.appendChild(el('div', `font-size:12.5px;color:${c.sub};margin-top:1px;`, { text: fmtSize(u.sizeBytes) }));
   row.appendChild(mid);
   // The upload that's currently the active source gets the now-playing bars; a
@@ -3542,16 +3625,16 @@ function telawaActionsSheet(u) {
   const c = T(), t = L();
   const fav = state.favorites.some((f) => f.kind === 'local' && f.uploadId === u.id);
   closeModalSheet();
-  const overlay = el('div', 'position:absolute;inset:0;background:rgba(5,15,10,0.5);display:flex;align-items:flex-end;z-index:21;animation:qfade .15s ease;', { onClick: closeModalSheet, tabbable: false });
+  const overlay = el('div', 'position:absolute;inset:0;background:' + sheetDim() + ';display:flex;align-items:flex-end;z-index:21;animation:qfade .15s ease;', { onClick: closeModalSheet, tabbable: false });
   overlay.classList.add('qdim');
-  const sheet = el('div', `width:100%;background:${c.panel};border-radius:20px 20px 0 0;padding:20px 14px 18px;box-shadow:0 -8px 30px rgba(0,0,0,0.4);`, { onClick: (e) => e.stopPropagation(), tabbable: false });
+  const sheet = el('div', `width:100%;background:${c.panel};border-radius:24px 24px 0 0;padding:20px 14px 18px;box-shadow:${sheetShadow()};`, { onClick: (e) => e.stopPropagation(), tabbable: false });
   sheet.classList.add('qsheet');
   sheet.appendChild(el('div', `width:38px;height:4px;border-radius:4px;background:${c.line2};margin:0 auto 14px;`));
   sheet.appendChild(el('div', `font-size:16px;font-weight:700;color:${c.text};margin:0 6px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: u.name }));
   const item = (icon, label, onPick, danger) => {
-    const r = el('div', `display:flex;align-items:center;gap:14px;padding:12px;border-radius:12px;cursor:pointer;color:${danger ? '#d0493d' : c.text};font-size:14.5px;font-weight:500;`, { onClick: () => { closeModalSheet(); onPick(); } });
+    const r = el('div', `display:flex;align-items:center;gap:14px;padding:12px;border-radius:12px;cursor:pointer;color:${danger ? dangerText() : c.text};font-size:14.5px;font-weight:500;`, { onClick: () => { closeModalSheet(); onPick(); } });
     r.classList.add('hoverable');
-    const ic = el('div', `display:flex;flex:none;color:${danger ? '#d0493d' : c.sub};`); ic.appendChild(svg(icon));
+    const ic = el('div', `display:flex;flex:none;color:${danger ? dangerText() : c.sub};`); ic.appendChild(svg(icon));
     r.appendChild(ic); r.appendChild(el('span', '', { text: label }));
     sheet.appendChild(r);
   };
@@ -3589,7 +3672,7 @@ function playerScreen() {
   head.appendChild(iconBtn(ICON.chevDown(24), t.tipBack, () => go(playerBackTarget())));
   const ctx = playerContext();
   const ht = el('div', 'flex:1;min-width:0;text-align:center;');
-  const ctxLabel = el('div', `font-size:10.5px;font-weight:600;color:${c.faint};text-transform:uppercase;letter-spacing:1.2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: ctx.label });
+  const ctxLabel = el('div', `font-size:12px;font-weight:500;color:${c.faint};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: ctx.label });
   const ctxText = el('div', `font-size:13px;font-weight:600;color:${c.text};margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: ctx.text });
   ht.appendChild(ctxLabel); ht.appendChild(ctxText); head.appendChild(ht);
   refs.playerCtxLabel = ctxLabel; refs.playerCtxText = ctxText;
@@ -3614,16 +3697,16 @@ function playerScreen() {
   const tcol = el('div', 'flex:1;min-width:0;');
   const surahTappable = !state.isLive && !isLocal;
   const titleEl = el('div', `display:flex;align-items:center;gap:6px;min-width:0;${surahTappable ? 'cursor:pointer;' : ''}`, surahTappable ? { onClick: () => goPickSurah(state.reciterId), title: t.chooseSurah } : null);
-  const titleName = el('span', `font-size:22px;font-weight:700;letter-spacing:-0.4px;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;`, { text: state.isLive ? stationLabel() : isLocal ? (localU ? localU.name : t.myTelawat) : surahName() });
+  const titleName = el('span', `font-size:22px;font-weight:700;line-height:1.3;letter-spacing:${t.rtl ? 0 : -0.4}px;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;`, { text: state.isLive ? stationLabel() : isLocal ? (localU ? localU.name : t.myTelawat) : surahName() });
   titleEl.appendChild(titleName);
   if (surahTappable) { const cd = el('span', `display:flex;color:${c.faint};flex:none;`); cd.appendChild(svg(ICON.chevDown(16))); titleEl.appendChild(cd); }
   tcol.appendChild(titleEl);
-  const subEl = el('div', `font-size:14.5px;color:${c.sub};margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: state.isLive ? t.radioSub : isLocal ? t.myTelawat : reciterName() });
+  const subEl = el('div', `font-size:14.5px;line-height:1.4;color:${c.sub};margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: state.isLive ? t.radioSub : isLocal ? t.myTelawat : reciterName() });
   tcol.appendChild(subEl);
   // Always-visible note when there's no verse-timing data (noSync reciters and
   // local uploads), so the verse card's not following along is explained.
   const noSyncOn = isLocal || (!state.isLive && reciterById(state.reciterId).noSync);
-  const nosync = el('div', `display:${noSyncOn ? 'inline-flex' : 'none'};margin-top:7px;padding:3px 9px;border-radius:10px;background:${c.raise};font-size:11px;font-weight:600;color:${c.faint};`, { text: t.noSyncBadge });
+  const nosync = el('div', `display:${noSyncOn ? 'inline-flex' : 'none'};margin-top:7px;padding:3px 9px;border-radius:10px;background:${c.raise};font-size:11.5px;font-weight:600;color:${c.sub};`, { text: t.noSyncBadge });
   tcol.appendChild(nosync);
   trow.appendChild(tcol);
   if (!state.isLive) {
@@ -3683,7 +3766,7 @@ function playerScreen() {
   if (state.isLive) {
     const live = el('div', 'display:flex;align-items:center;justify-content:center;gap:8px;margin-top:12px;');
     live.appendChild(el('span', 'width:8px;height:8px;border-radius:50%;background:#e0483b;animation:qpulse 1.4s ease-in-out infinite;'));
-    live.appendChild(el('span', 'font-size:13px;font-weight:700;letter-spacing:0.8px;color:#e0483b;', { text: t.liveLabel }));
+    live.appendChild(el('span', `font-size:13px;font-weight:700;${t.rtl ? '' : 'letter-spacing:0.8px;'}color:${dangerText()};`, { text: t.liveLabel }));
     top.appendChild(live);
   } else {
     top.appendChild(prog);
@@ -3718,7 +3801,7 @@ function playerScreen() {
   // small dot beneath (repeat-one also shows a tiny "1").
   const tools = el('div', 'display:flex;align-items:center;justify-content:space-around;margin-top:8px;');
   const toolBtn = (icon, title, active, onClick) => {
-    const b = el('div', `position:relative;width:48px;height:44px;border-radius:14px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${active ? c.accentText : c.faint};flex:none;`, { title, onClick });
+    const b = el('div', `position:relative;width:48px;height:44px;border-radius:14px;display:flex;align-items:center;justify-content:center;cursor:pointer;color:${active ? c.accentText : c.faint};flex:none;`, { title, 'aria-pressed': active ? 'true' : 'false', onClick });
     b.classList.add('hoverable');
     b.appendChild(svg(icon));
     const dot = el('span', `position:absolute;bottom:3px;left:50%;width:4px;height:4px;margin-left:-2px;border-radius:2px;background:${c.accent};opacity:${active ? 1 : 0};`);
@@ -3809,6 +3892,7 @@ function repeatLabel() { const t = L(); return state.repeat === 'one' ? t.repeat
 // Re-apply a player tool-pill's ON/OFF styling in place (border + fill + text/icon).
 function styleToolPill(pill, active) {
   if (!pill) return; const c = T();
+  pill.setAttribute('aria-pressed', active ? 'true' : 'false');
   pill.style.color = active ? c.accentText : c.faint;
   if (pill._dot) pill._dot.style.opacity = active ? '1' : '0';
 }
@@ -3826,14 +3910,14 @@ function fillAyahCard() {
   const v = currentVerse();
   const vlang = verseLangByName(state.verseLang);
   const total = state.verses.length;
-  const label = total ? t.ayahOf(v ? v.n : 1, total) : (state.versesSurah === state.surahNum && !total ? t.loading : t.ayah);
+  const label = total ? t.ayahOf(v ? v.n : 1, total) : (state.versesSurah === state.surahNum && !total && !state.versesError ? t.loading : t.ayah);
   const dir = vlang.rtl ? 'rtl' : 'ltr', align = vlang.rtl ? 'right' : 'left';
   card.innerHTML = '';
   if (state.status === 'error') {
     // Audio failed to load — this card is the most prominent body element, so own
     // the whole error message here (with a retry). Skip the verse header entirely.
     const err = el('div', 'display:flex;align-items:center;gap:10px;');
-    const ic = el('div', 'color:#c0473c;flex:none;display:flex;'); ic.appendChild(svg(ICON.alert(22)));
+    const ic = el('div', `color:${dangerText()};flex:none;display:flex;`); ic.appendChild(svg(ICON.alert(22)));
     err.appendChild(ic);
     const missing = state.errorKind === 'missing';
     const etxt = el('div', 'flex:1;min-width:0;');
@@ -3842,7 +3926,7 @@ function fillAyahCard() {
     err.appendChild(etxt);
     // Retrying a file the server doesn't have can't help — offer it for network errors only.
     if (!missing) {
-      const retry = el('div', `flex:none;padding:7px 14px;border-radius:20px;background:${c.accent};color:#fff;font-size:12.5px;font-weight:600;cursor:pointer;`, { text: t.retry, onClick: () => play({}) });
+      const retry = el('div', `flex:none;padding:7px 14px;border-radius:20px;background:${c.text};color:${c.bg};font-size:12.5px;font-weight:600;cursor:pointer;`, { text: t.retry, onClick: () => play({}) });
       retry.classList.add('hoverable');
       err.appendChild(retry);
     }
@@ -3851,13 +3935,13 @@ function fillAyahCard() {
   }
   const noSync = !!reciterById(state.reciterId).noSync;
   const hdr = el('div', 'display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;');
-  hdr.appendChild(el('span', `font-size:11.5px;font-weight:600;color:${c.label};text-transform:uppercase;letter-spacing:0.5px;`, { text: label }));
-  hdr.appendChild(el('span', `font-size:11.5px;font-weight:600;color:${c.accentText};`, { text: state.verseLang }));
+  hdr.appendChild(el('span', `font-size:12.5px;font-weight:600;color:${c.faint};`, { text: label }));
+  hdr.appendChild(el('span', `font-size:12.5px;font-weight:600;color:${c.faint};`, { text: (t.langNames && t.langNames[state.verseLang]) || LANG_SELF_NAMES[state.verseLang] || state.verseLang }));
   card.appendChild(hdr);
   if (noSync) {
-    const badge = el('div', `display:flex;align-items:center;gap:6px;margin-bottom:10px;padding:7px 10px;border-radius:9px;background:${c.chipBg};border:1px solid ${c.line2};`);
-    badge.appendChild(el('span', `font-size:11.5px;font-weight:700;color:${c.accentText};white-space:nowrap;`, { text: t.noSyncBadge }));
-    badge.appendChild(el('span', `font-size:11.5px;color:${c.faint};line-height:1.4;`, { text: t.noSyncNote }));
+    const badge = el('div', `display:flex;align-items:baseline;gap:6px;margin-bottom:10px;padding:8px 11px;border-radius:12px;background:${c.raise};`);
+    badge.appendChild(el('span', `font-size:12px;font-weight:700;color:${c.text};white-space:nowrap;`, { text: t.noSyncBadge }));
+    badge.appendChild(el('span', `font-size:12px;color:${c.sub};line-height:1.45;`, { text: t.noSyncNote }));
     card.appendChild(badge);
   }
   if (v && v.arabic) {
@@ -3868,19 +3952,21 @@ function fillAyahCard() {
     if (vlang.tid && v.translation) {
       // Mushaf-style rule between the verse and its translation: hairlines meeting
       // at a small 8-point star, echoing the ayah-marker rosette.
-      const rule = el('div', 'display:flex;align-items:center;gap:8px;margin:12px 0 10px;');
-      const hair = (toDir) => el('div', `flex:1;height:1px;background:linear-gradient(to ${toDir}, transparent 0%, ${c.line2} 100%);`);
-      const star = el('div', `width:11px;height:11px;flex:none;color:${c.accentText};opacity:0.7;`);
-      star.innerHTML = `<svg viewBox="0 0 100 100" width="100%" height="100%"><g fill="none" stroke="currentColor" stroke-width="7"><rect x="22" y="22" width="56" height="56"/><rect x="22" y="22" width="56" height="56" transform="rotate(45 50 50)"/></g></svg>`;
-      rule.appendChild(hair('right')); rule.appendChild(star); rule.appendChild(hair('left'));
-      card.appendChild(rule);
+      card.appendChild(el('div', `height:1px;background:${c.line2};margin:12px 0 10px;`));
       card.appendChild(el('div', `font-size:13.5px;color:${c.sub};line-height:1.6;text-align:${align};direction:${dir};`, { text: v.translation, lang: vlang.code }));
     }
   } else {
     // total>0 but no verse yet = waiting for sync; versesSurah matching but empty =
     // still fetching; otherwise nothing has played, so prompt to press play.
     const waiting = state.versesSurah === state.surahNum;
-    if (!total && (state.status === 'loading' || waiting)) {
+    if (!total && state.versesError) {
+      const row = el('div', 'display:flex;align-items:center;gap:10px;');
+      row.appendChild(el('div', `flex:1;min-width:0;font-size:13.5px;color:${c.sub};line-height:1.5;`, { text: t.versesLoadError }));
+      const retry = el('div', `flex:none;padding:7px 14px;border-radius:20px;background:${c.raise};color:${c.text};font-size:12.5px;font-weight:600;cursor:pointer;`, { text: t.retry, onClick: reloadVerses });
+      retry.classList.add('hoverable');
+      row.appendChild(retry);
+      card.appendChild(row);
+    } else if (!total && (state.status === 'loading' || waiting)) {
       // Placeholder lines shaped like a verse (right-aligned, Arabic) and, when a
       // translation is on, its translation line — instead of a bare "Loading…".
       const sk = el('div', 'display:flex;flex-direction:column;gap:10px;padding:4px 0 2px;', { role: 'status', 'aria-label': t.loadingVerses });
@@ -3928,7 +4014,7 @@ function renderPlayButton() {
     let icon;
     const c = T();
     if (iconKey === 'err') {
-      btn.style.background = 'linear-gradient(135deg, #d15347 0%, #b23a30 100%)';
+      btn.style.background = DANGER;
       icon = svg(ICON.retry(28, '#fff'));
     } else if (iconKey === 'load') {
       btn.style.background = c.text;
@@ -4000,21 +4086,23 @@ function patchFavoriteBtn() {
   const c = T(), t = L(), fav = isFavoriteCurrent();
   refs.favBtn.style.color = fav ? c.accent : c.sub;
   refs.favBtn.title = fav ? t.tipUnfavorite : t.tipFavorite;
+  refs.favBtn.setAttribute('aria-label', refs.favBtn.title);
+  refs.favBtn.setAttribute('aria-pressed', fav ? 'true' : 'false');
   refs.favBtn.innerHTML = ''; refs.favBtn.appendChild(svg(fav ? ICON.heartFill(24) : ICON.heart(24)));
 }
 
 function openSleepSheet() {
   const c = T(), t = L();
   const app = appRoot();
-  const overlay = el('div', 'position:absolute;inset:0;background:rgba(5,15,10,0.5);display:flex;align-items:flex-end;z-index:20;animation:qfade .15s ease;', { onClick: closeSleepSheet, tabbable: false });
+  const overlay = el('div', 'position:absolute;inset:0;background:' + sheetDim() + ';display:flex;align-items:flex-end;z-index:20;animation:qfade .15s ease;', { onClick: closeSleepSheet, tabbable: false });
   overlay.classList.add('qdim');
-  const sheet = el('div', `width:100%;background:${c.panel};border-radius:20px 20px 0 0;padding:20px 18px 22px;box-shadow:0 -8px 30px rgba(0,0,0,0.4);`, { onClick: (e) => e.stopPropagation(), tabbable: false });
+  const sheet = el('div', `width:100%;background:${c.panel};border-radius:24px 24px 0 0;padding:20px 18px 22px;box-shadow:${sheetShadow()};`, { onClick: (e) => e.stopPropagation(), tabbable: false });
   sheet.classList.add('qsheet');
   sheet.appendChild(el('div', `width:38px;height:4px;border-radius:4px;background:${c.line2};margin:0 auto 16px;`));
   sheet.appendChild(el('div', `font-size:16px;font-weight:700;color:${c.text};margin-bottom:14px;`, { text: t.sleepTimer }));
   sleepDefs.forEach(([_, m, key]) => {
     const active = state.sleepMin === m;
-    const opt = el('div', `display:flex;align-items:center;justify-content:space-between;padding:13px 14px;border-radius:12px;cursor:pointer;background:${active ? c.accentSoft : 'transparent'};`, { onClick: () => pickSleep(m, t.sleepOpts[key]) }); opt.classList.add('hoverable');
+    const opt = el('div', `display:flex;align-items:center;justify-content:space-between;padding:13px 14px;border-radius:12px;cursor:pointer;background:${active ? c.accentSoft : 'transparent'};`, { role: 'radio', 'aria-checked': active ? 'true' : 'false', onClick: () => pickSleep(m, t.sleepOpts[key]) }); opt.classList.add('hoverable');
     opt.appendChild(el('span', `font-size:14.5px;font-weight:500;color:${active ? c.accentText : c.text};`, { text: t.sleepOpts[key] }));
     if (active) opt.appendChild(svg(ICON.check(c.accent)));
     sheet.appendChild(opt);
@@ -4057,10 +4145,12 @@ function mountSheet(overlay, sheet, label, id) {
   overlay.id = id;
   sheetReturnFocus = document.activeElement || null;
   appRoot().appendChild(overlay);
+  sheet.setAttribute('tabindex', '-1');
+  sheet.style.outline = 'none';
   setTimeout(() => {
     if (!overlay.isConnected) return;
     const first = sheet.querySelector('input, [tabindex="0"]');
-    try { if (first) first.focus(); } catch (_) {}
+    try { (first || sheet).focus({ preventScroll: true }); } catch (_) {}
   }, 30);
 }
 function restoreSheetFocus() {
@@ -4072,16 +4162,16 @@ function confirmSheet({ title, message, confirmLabel, onConfirm, danger }) {
   const c = T(), t = L();
   const app = appRoot();
   closeModalSheet();
-  const overlay = el('div', 'position:absolute;inset:0;background:rgba(5,15,10,0.5);display:flex;align-items:flex-end;z-index:21;animation:qfade .15s ease;', { onClick: closeModalSheet, tabbable: false });
+  const overlay = el('div', 'position:absolute;inset:0;background:' + sheetDim() + ';display:flex;align-items:flex-end;z-index:21;animation:qfade .15s ease;', { onClick: closeModalSheet, tabbable: false });
   overlay.classList.add('qdim');
-  const sheet = el('div', `width:100%;background:${c.panel};border-radius:20px 20px 0 0;padding:20px 18px 22px;box-shadow:0 -8px 30px rgba(0,0,0,0.4);`, { onClick: (e) => e.stopPropagation(), tabbable: false });
+  const sheet = el('div', `width:100%;background:${c.panel};border-radius:24px 24px 0 0;padding:20px 18px 22px;box-shadow:${sheetShadow()};`, { onClick: (e) => e.stopPropagation(), tabbable: false });
   sheet.classList.add('qsheet');
   sheet.appendChild(el('div', `width:38px;height:4px;border-radius:4px;background:${c.line2};margin:0 auto 16px;`));
   sheet.appendChild(el('div', `font-size:16px;font-weight:700;color:${c.text};margin-bottom:8px;`, { text: title }));
   if (message) sheet.appendChild(el('div', `font-size:13.5px;color:${c.sub};line-height:1.5;margin-bottom:16px;`, { text: message }));
   const btns = el('div', 'display:flex;gap:10px;margin-top:6px;');
-  const cancel = el('div', `flex:1;text-align:center;padding:13px;border-radius:12px;background:${c.chipBg};border:1px solid ${c.line2};color:${c.text};font-size:14.5px;font-weight:600;cursor:pointer;`, { text: t.cancel, onClick: closeModalSheet }); cancel.classList.add('hoverable');
-  const ok = el('div', `flex:1;text-align:center;padding:13px;border-radius:12px;background:${danger ? '#c0473c' : c.accent};color:#fff;font-size:14.5px;font-weight:600;cursor:pointer;`, { text: confirmLabel || t.confirm, onClick: () => { closeModalSheet(); onConfirm && onConfirm(); } }); ok.classList.add('hoverable');
+  const cancel = el('div', `flex:1;text-align:center;padding:13px;border-radius:14px;background:${c.raise};color:${c.text};font-size:14.5px;font-weight:600;cursor:pointer;`, { text: t.cancel, onClick: closeModalSheet }); cancel.classList.add('hoverable');
+  const ok = el('div', `flex:1;text-align:center;padding:13px;border-radius:14px;background:${danger ? DANGER : c.text};color:${danger ? '#fff' : c.bg};font-size:14.5px;font-weight:600;cursor:pointer;`, { text: confirmLabel || t.confirm, onClick: () => { closeModalSheet(); onConfirm && onConfirm(); } }); ok.classList.add('hoverable');
   btns.appendChild(cancel); btns.appendChild(ok);
   sheet.appendChild(btns);
   overlay.appendChild(sheet); mountSheet(overlay, sheet, title, 'modalSheet');
@@ -4091,19 +4181,19 @@ function promptSheet({ title, value, placeholder, onSubmit }) {
   const c = T(), t = L();
   const app = appRoot();
   closeModalSheet();
-  const overlay = el('div', 'position:absolute;inset:0;background:rgba(5,15,10,0.5);display:flex;align-items:flex-end;z-index:21;animation:qfade .15s ease;', { onClick: closeModalSheet, tabbable: false });
+  const overlay = el('div', 'position:absolute;inset:0;background:' + sheetDim() + ';display:flex;align-items:flex-end;z-index:21;animation:qfade .15s ease;', { onClick: closeModalSheet, tabbable: false });
   overlay.classList.add('qdim');
-  const sheet = el('div', `width:100%;background:${c.panel};border-radius:20px 20px 0 0;padding:20px 18px 22px;box-shadow:0 -8px 30px rgba(0,0,0,0.4);`, { onClick: (e) => e.stopPropagation(), tabbable: false });
+  const sheet = el('div', `width:100%;background:${c.panel};border-radius:24px 24px 0 0;padding:20px 18px 22px;box-shadow:${sheetShadow()};`, { onClick: (e) => e.stopPropagation(), tabbable: false });
   sheet.classList.add('qsheet');
   sheet.appendChild(el('div', `width:38px;height:4px;border-radius:4px;background:${c.line2};margin:0 auto 16px;`));
   sheet.appendChild(el('div', `font-size:16px;font-weight:700;color:${c.text};margin-bottom:14px;`, { text: title }));
-  const input = el('input', `width:100%;border:1px solid ${c.line2};outline:none;background:${c.chipBg};color:${c.text};font-family:inherit;font-size:14.5px;padding:12px 13px;border-radius:12px;`, { value: value || '', placeholder: placeholder || '' });
+  const input = el('input', `width:100%;border:none;background:${c.raise};color:${c.text};font-family:inherit;font-size:14.5px;padding:13px 15px;border-radius:14px;`, { value: value || '', placeholder: placeholder || '', dir: 'auto', 'aria-label': title, maxlength: '80' });
   sheet.appendChild(input);
   const submit = () => { const v = input.value; closeModalSheet(); onSubmit && onSubmit(v); };
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
   const btns = el('div', 'display:flex;gap:10px;margin-top:16px;');
-  const cancel = el('div', `flex:1;text-align:center;padding:13px;border-radius:12px;background:${c.chipBg};border:1px solid ${c.line2};color:${c.text};font-size:14.5px;font-weight:600;cursor:pointer;`, { text: t.cancel, onClick: closeModalSheet }); cancel.classList.add('hoverable');
-  const ok = el('div', `flex:1;text-align:center;padding:13px;border-radius:12px;background:${c.accent};color:#fff;font-size:14.5px;font-weight:600;cursor:pointer;`, { text: t.save, onClick: submit }); ok.classList.add('hoverable');
+  const cancel = el('div', `flex:1;text-align:center;padding:13px;border-radius:14px;background:${c.raise};color:${c.text};font-size:14.5px;font-weight:600;cursor:pointer;`, { text: t.cancel, onClick: closeModalSheet }); cancel.classList.add('hoverable');
+  const ok = el('div', `flex:1;text-align:center;padding:13px;border-radius:14px;background:${c.text};color:${c.bg};font-size:14.5px;font-weight:600;cursor:pointer;`, { text: t.save, onClick: submit }); ok.classList.add('hoverable');
   btns.appendChild(cancel); btns.appendChild(ok);
   sheet.appendChild(btns);
   overlay.appendChild(sheet); mountSheet(overlay, sheet, title, 'modalSheet');
@@ -4131,9 +4221,9 @@ function addToPlaylistSheet(entries, opts) {
   closeModalSheet();
   const multi = entries.length > 1;
 
-  const overlay = el('div', 'position:absolute;inset:0;background:rgba(5,15,10,0.5);display:flex;align-items:flex-end;z-index:21;animation:qfade .15s ease;', { onClick: closeModalSheet, tabbable: false });
+  const overlay = el('div', 'position:absolute;inset:0;background:' + sheetDim() + ';display:flex;align-items:flex-end;z-index:21;animation:qfade .15s ease;', { onClick: closeModalSheet, tabbable: false });
   overlay.classList.add('qdim');
-  const sheet = el('div', `width:100%;max-height:78%;display:flex;flex-direction:column;background:${c.panel};border-radius:20px 20px 0 0;padding:18px 0 14px;box-shadow:0 -8px 30px rgba(0,0,0,0.4);`, { onClick: (e) => e.stopPropagation(), tabbable: false });
+  const sheet = el('div', `width:100%;max-height:78%;display:flex;flex-direction:column;background:${c.panel};border-radius:24px 24px 0 0;padding:18px 0 14px;box-shadow:${sheetShadow()};`, { onClick: (e) => e.stopPropagation(), tabbable: false });
   sheet.classList.add('qsheet');
   sheet.appendChild(el('div', `width:38px;height:4px;border-radius:4px;background:${c.line2};margin:0 auto 14px;flex:none;`));
 
@@ -4151,7 +4241,9 @@ function addToPlaylistSheet(entries, opts) {
     const items = playlistItems(id) || [];
     const present = entries.filter((e) => items.some((x) => sameEntry(x, e))).length;
     const allIn = present === entries.length;
-    const row = el('div', `display:flex;align-items:center;gap:12px;padding:11px 12px;border-radius:13px;cursor:pointer;`);
+    const row = el('div', `display:flex;align-items:center;gap:12px;padding:11px 12px;border-radius:13px;cursor:pointer;`, { tabindex: '0', role: multi ? 'button' : 'checkbox' });
+    if (!multi) row.setAttribute('aria-checked', allIn ? 'true' : 'false');
+    row.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === row) { e.preventDefault(); row.click(); } });
     row.classList.add('hoverable', 'qrow');
     // Tile: heart for favorites, the mosaic cover for playlists (same art as the hub).
     let tile;
@@ -4163,15 +4255,15 @@ function addToPlaylistSheet(entries, opts) {
     }
     row.appendChild(tile);
     const mid = el('div', 'flex:1;min-width:0;');
-    mid.appendChild(el('div', `font-size:14.5px;font-weight:600;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: playlistName(id) }));
+    mid.appendChild(autoDir(el('div', `font-size:14.5px;font-weight:600;color:${c.text};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: playlistName(id) })));
     const sub = multi
       ? (present ? `${present}/${entries.length} ${t.alreadyInList.toLowerCase()}` : t.playlistCount(playlistCount(id)))
       : t.playlistCount(playlistCount(id));
     mid.appendChild(el('div', `font-size:12.5px;color:${c.sub};margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`, { text: sub }));
     row.appendChild(mid);
     // Trailing state: single -> toggle check; multi -> plus / all-in check.
-    const box = el('div', `width:26px;height:26px;border-radius:8px;display:flex;align-items:center;justify-content:center;flex:none;border:1.8px solid ${allIn ? c.accent : c.line2};background:${allIn ? c.accent : 'transparent'};color:#fff;`);
-    if (allIn) box.appendChild(svg(ICON.check('#fff')));
+    const box = el('div', `width:26px;height:26px;border-radius:8px;display:flex;align-items:center;justify-content:center;flex:none;border:1.8px solid ${allIn ? c.accent : c.line2};background:${allIn ? c.accent : 'transparent'};color:${onAccent()};`);
+    if (allIn) box.appendChild(svg(ICON.check(onAccent())));
     else if (multi) { box.style.border = 'none'; box.style.color = c.accentText; box.appendChild(svg(ICON.plus(20))); }
     row.appendChild(box);
 
@@ -4192,14 +4284,16 @@ function addToPlaylistSheet(entries, opts) {
   }
 
   function rebuildRows() {
+    const fi = Array.prototype.indexOf.call(listWrap.children, document.activeElement);
     listWrap.innerHTML = '';
     listWrap.appendChild(listRow(FAVORITES_ID));
     (state.playlists || []).forEach((p) => listWrap.appendChild(listRow(p.id)));
+    if (fi >= 0 && listWrap.children[fi]) listWrap.children[fi].focus();
   }
   rebuildRows();
 
   // "New playlist" — creates a list and immediately adds the entries to it.
-  const newBtn = el('div', `display:flex;align-items:center;gap:12px;margin:6px 18px 2px;padding:13px 12px;border-radius:13px;border:1.5px dashed ${c.accent};color:${c.accentText};cursor:pointer;flex:none;`, { onClick: () => {
+  const newBtn = el('div', `display:flex;align-items:center;gap:12px;margin:2px 12px 0;padding:11px 12px;border-radius:13px;color:${c.text};cursor:pointer;flex:none;`, { onClick: () => {
     promptSheet({ title: t.createPlaylist, placeholder: t.playlistNamePlaceholder, onSubmit: (name) => {
       const p = createPlaylist(name);
       let added = 0; entries.forEach((e) => { if (addEntryToPlaylist(p.id, e)) added++; });
@@ -4209,14 +4303,14 @@ function addToPlaylistSheet(entries, opts) {
       opts.onChange && opts.onChange();
     }});
   }});
-  newBtn.classList.add('hoverable');
-  const nplus = el('div', `width:40px;height:40px;border-radius:11px;background:${c.accentSoft};display:flex;align-items:center;justify-content:center;flex:none;`); nplus.appendChild(svg(ICON.plus(20)));
+  newBtn.classList.add('hoverable', 'qrow');
+  const nplus = el('div', `width:40px;height:40px;border-radius:11px;background:${c.raise};color:${c.sub};display:flex;align-items:center;justify-content:center;flex:none;`); nplus.appendChild(svg(ICON.plus(20)));
   newBtn.appendChild(nplus);
   newBtn.appendChild(el('div', `font-size:14.5px;font-weight:600;`, { text: t.newPlaylist }));
   sheet.appendChild(newBtn);
 
   // Done — closes the sheet (changes are already applied live).
-  const done = el('div', `margin:12px 18px 0;text-align:center;padding:13px;border-radius:12px;background:${c.accent};color:#fff;font-size:14.5px;font-weight:600;cursor:pointer;flex:none;`, { text: t.done, onClick: closeModalSheet }); done.classList.add('hoverable');
+  const done = el('div', `margin:12px 18px 0;text-align:center;padding:13px;border-radius:14px;background:${c.text};color:${c.bg};font-size:14.5px;font-weight:600;cursor:pointer;flex:none;`, { text: t.done, onClick: closeModalSheet }); done.classList.add('hoverable');
   sheet.appendChild(done);
 
   overlay.appendChild(sheet); mountSheet(overlay, sheet, t.tipAddToPlaylist, 'modalSheet');
@@ -4240,10 +4334,10 @@ function truncMid(s, max) {
 // sun/moon glyph; the active half is filled with the accent gradient.
 function themeSegment() {
   const c = T(), t = L();
-  const seg = el('div', `display:flex;gap:4px;padding:4px;border-radius:14px;background:${c.raise};`);
+  const seg = el('div', `display:flex;gap:4px;padding:4px;border-radius:14px;background:${segTrackBg(true)};`, { role: 'radiogroup', 'aria-label': t.theme || t.darkMode });
   const mk = (mode, label, icon) => {
     const active = state.theme === mode;
-    const half = el('div', `flex:1;display:flex;align-items:center;justify-content:center;gap:8px;padding:9px 6px;border-radius:11px;cursor:pointer;font-size:13.5px;font-weight:600;color:${active ? c.text : c.sub};background:${active ? c.panel2 : 'transparent'};box-shadow:${active ? (state.theme === 'dark' ? '0 1px 3px rgba(0,0,0,0.4)' : '0 1px 3px rgba(20,30,25,0.12)') : 'none'};`, { onClick: () => { if (state.theme === mode) return; state.theme = mode; savePersisted(); state._fadeBuild = true; buildScreen(); } });
+    const half = el('div', `flex:1;display:flex;align-items:center;justify-content:center;gap:8px;padding:9px 6px;border-radius:11px;cursor:pointer;font-size:13.5px;font-weight:600;color:${active ? c.text : c.sub};background:${active ? segOnBg() : 'transparent'};box-shadow:${active ? segOnShadow() : 'none'};`, { role: 'radio', 'aria-checked': active ? 'true' : 'false', onClick: () => { if (state.theme === mode) return; state.theme = mode; savePersisted(); state._fadeBuild = true; buildScreen(); } });
     half.classList.add('hoverable');
     half.appendChild(svg(icon(active ? c.text : c.sub)));
     half.appendChild(el('span', '', { text: label }));
@@ -4259,7 +4353,7 @@ function accentSwatchRow() {
   const row = el('div', 'display:flex;gap:12px;flex-wrap:wrap;');
   Object.keys(ACCENTS).forEach((key) => {
     const active = state.accent === key;
-    const sw = el('div', `width:38px;height:38px;border-radius:50%;cursor:pointer;display:flex;align-items:center;justify-content:center;background:${ACCENTS[key].swatch};box-shadow:0 0 0 ${active ? '2.5px' : '0'} ${c.bg}, 0 0 0 ${active ? '4.5px' : '0'} ${ACCENTS[key].swatch};transition:box-shadow .15s ease;`, { title: ACCENTS[key].name, onClick: () => {
+    const sw = el('div', `width:38px;height:38px;border-radius:50%;cursor:pointer;display:flex;align-items:center;justify-content:center;background:${ACCENTS[key].swatch};box-shadow:0 0 0 ${active ? '2.5px' : '0'} ${c.panel2}, 0 0 0 ${active ? '4.5px' : '0'} ${ACCENTS[key].swatch};transition:box-shadow .15s ease;`, { title: accentColorLabel(key), role: 'radio', 'aria-checked': active ? 'true' : 'false', onClick: () => {
       if (state.accent === key) return;
       state.accent = key; savePersisted();
       flash((L().accentMsg && L().accentMsg(accentColorLabel(key))) || ACCENTS[key].name);
@@ -4267,7 +4361,7 @@ function accentSwatchRow() {
       buildScreen();
     }});
     sw.classList.add('hoverable');
-    if (active) sw.appendChild(svg(ICON.check('#fff')));
+    if (active) sw.appendChild(svg(ICON.check(state.theme === 'dark' ? '#0b0f0d' : '#ffffff')));
     row.appendChild(sw);
   });
   return row;
@@ -4291,7 +4385,7 @@ function settingsScreen() {
     const wrap = el('div', 'padding:12px 14px;');
     wrap.appendChild(el('div', `font-size:14.5px;font-weight:500;color:${c.text};margin-bottom:10px;`, { text: title }));
     const chips = el('div', 'display:flex;gap:8px;flex-wrap:wrap;');
-    options.forEach((name, i) => { const active = selected === name; const setChip = el('div', `padding:8px 15px;border-radius:20px;font-size:13.5px;font-weight:600;cursor:pointer;color:${active ? c.bg : c.sub};background:${active ? c.text : c.raise};`, { text: (labels && labels[i]) || name, onClick: () => onPick(name) }); setChip.classList.add('qchip'); chips.appendChild(setChip); });
+    options.forEach((name, i) => { const active = selected === name; const setChip = el('div', `display:inline-flex;align-items:center;height:36px;padding:0 15px;border-radius:18px;font-size:13.5px;font-weight:600;line-height:1;cursor:pointer;color:${active ? c.bg : c.sub};background:${active ? c.text : c.raise};`, { text: (labels && labels[i]) || name, role: 'radio', 'aria-checked': active ? 'true' : 'false', onClick: () => { if (!active) onPick(name); } }); setChip.classList.add('qchip'); chips.appendChild(setChip); });
     wrap.appendChild(chips); return wrap;
   };
 
@@ -4321,7 +4415,7 @@ function settingsScreen() {
   scroll.appendChild(c1);
 
   scroll.appendChild(sectionLabel(t.appLanguage, '20px 0 8px'));
-  const c2 = card(); c2.appendChild(chipRow(t.appLanguageSub, APP_LANGS, state.appLang, (n) => { state.appLang = n; savePersisted(); flash(L().appLangMsg(L().langNames[n] || n)); buildScreen(); }, APP_LANGS.map((l) => LANG_SELF_NAMES[l]))); scroll.appendChild(c2);
+  const c2 = card(); c2.appendChild(chipRow(t.appLanguageSub, APP_LANGS, state.appLang, (n) => { state.appLang = n; savePersisted(); pushSettings(); state._fadeBuild = true; buildScreen(); flash(L().appLangMsg(L().langNames[n] || n)); }, APP_LANGS.map((l) => LANG_SELF_NAMES[l]))); scroll.appendChild(c2);
 
   scroll.appendChild(sectionLabel(t.playback, '20px 0 8px'));
   const c3 = card();
@@ -4350,7 +4444,17 @@ function patchToast() {
   const node = refs.toast; if (!node) return;
   const c = T();
   if (!state.toast) { node.style.display = 'none'; node.innerHTML = ''; return; }
-  node.style.cssText = `position:absolute;bottom:18px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:12px;max-width:92%;background:${c.toastBg};color:#fff;font-size:13.5px;font-weight:500;padding:10px 18px;border-radius:22px;box-shadow:0 8px 22px rgba(0,0,0,0.4);white-space:nowrap;z-index:80;animation:qtoast .25s ease;`;
+  // Float above whatever is docked at the bottom (the floating tab bar and the
+  // mini player) instead of covering the tab labels.
+  let bottom = 18;
+  try {
+    const app = appRoot(), ar = app.getBoundingClientRect();
+    app.querySelectorAll('.qfooternav, .qminibar, .qselbar').forEach((n) => {
+      const r = n.getBoundingClientRect();
+      if (r.height) bottom = Math.max(bottom, Math.round(ar.bottom - r.top) + 8);
+    });
+  } catch (_) {}
+  node.style.cssText = `position:absolute;bottom:${bottom}px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:12px;max-width:92%;background:${c.toastBg};color:#fff;font-size:13.5px;font-weight:500;padding:10px 18px;border-radius:22px;box-shadow:0 8px 22px rgba(0,0,0,0.4);white-space:nowrap;z-index:80;animation:qtoast .25s ease;`;
   node.innerHTML = '';
   node.appendChild(el('span', 'overflow:hidden;text-overflow:ellipsis;min-width:0;', { text: state.toast }));
   if (state.toastUndo) {
@@ -4401,6 +4505,19 @@ document.addEventListener('keydown', (e) => {
     if (document.getElementById('modalSheet')) { e.preventDefault(); closeModalSheet(); return; }
     if (document.getElementById('sleepSheet')) { e.preventDefault(); closeSleepSheet(); return; }
   }
+  const openSheet = document.getElementById('modalSheet') || document.getElementById('sleepSheet');
+  if (openSheet) {
+    // aria-modal: keep Tab cycling inside the sheet; the player shortcuts below
+    // must not act on the screen hidden behind it.
+    if (e.key === 'Tab') {
+      const f = Array.from(openSheet.querySelectorAll('input, [tabindex="0"]')).filter((n) => n.offsetParent !== null);
+      if (!f.length) { e.preventDefault(); return; }
+      const i = f.indexOf(document.activeElement);
+      if (e.shiftKey && i <= 0) { e.preventDefault(); f[f.length - 1].focus(); }
+      else if (!e.shiftKey && (i === -1 || i === f.length - 1)) { e.preventDefault(); f[0].focus(); }
+    }
+    return;
+  }
   const tag = ((e.target && e.target.tagName) || '').toLowerCase();
   if (tag === 'input' || tag === 'textarea' || e.ctrlKey || e.altKey || e.metaKey) return;
   if (e.key === 'ArrowUp') { e.preventDefault(); nudgeVol(0.05); }
@@ -4423,6 +4540,7 @@ document.addEventListener('keydown', (e) => {
 (async function init() {
   const saved = await loadPersisted();
   Object.keys(saved).forEach((k) => { if (saved[k] !== undefined) state[k] = saved[k]; });
+  stateLoaded = true;
   state.toast = ''; state.sleepOpen = false; state.search = '';
   state.volOpen = false; state.volDragging = false;
 
@@ -4472,6 +4590,7 @@ document.addEventListener('keydown', (e) => {
   state.prevReciterId = state.reciterId;
 
   document.body.style.background = T().bg;
+  booted = true;
   buildScreen();
   pushSettings();   // sync settings to the (possibly freshly-restarted) background SW
   loadChapters();   // re-pushes settings with the full surah order once loaded

@@ -167,6 +167,7 @@ const TRACK_KEY = 'quranExtBgTrack';
 const TRACK_PERSIST_MS = 15000;   // position write cadence while playing
 let trackPersistedAt = 0;
 function persistTrack(force) {
+  if (hydrating) return;   // the snapshot still holds defaults; the stored track is on its way
   const now = Date.now();
   if (!force && now - trackPersistedAt < TRACK_PERSIST_MS) return;
   trackPersistedAt = now;
@@ -274,6 +275,8 @@ function applyStoredSettings(s) {
 // started? Decides how much of the stored track may be restored (see below).
 let sourceChangedSinceBoot = false;
 let audioReportedSinceBoot = false;
+// When the current source started loading (see getState's stuck-loading check).
+let loadingSince = 0;
 function applyStoredTrack(t) {
   if (!t || !t.hasTrack || sourceChangedSinceBoot) return;   // a newer source wins
   snapshot.reciterId = t.reciterId;
@@ -467,7 +470,8 @@ function startPlay(reciterId, surahNum, reqId, meta, resume) {
   trackMeta = meta || autoMeta(reciterId, surahNum);
   persistSettings();
   persistTrack(true);
-  sendToOffscreen({ cmd: 'play', reciterId: snapshot.reciterId, surahNum: snapshot.surahNum, meta: trackMeta, resumeAt });
+  loadingSince = Date.now();
+  sendToOffscreen({ cmd: 'play', reciterId: snapshot.reciterId, surahNum: snapshot.surahNum, meta: trackMeta, resumeAt, reqId: snapshot.reqId });
   broadcast();
 }
 
@@ -491,7 +495,8 @@ function startRadio(reqId, meta, stationId) {
   trackMeta = meta || null;
   persistSettings();
   persistTrack(true);
-  sendToOffscreen({ cmd: 'radio', stationId: snapshot.stationId, meta: trackMeta });
+  loadingSince = Date.now();
+  sendToOffscreen({ cmd: 'radio', stationId: snapshot.stationId, meta: trackMeta, reqId: snapshot.reqId });
   broadcast();
 }
 
@@ -500,8 +505,8 @@ function startRadio(reqId, meta, stationId) {
 // so a stray command can never start audio out of nowhere.
 function currentSource() {
   if (!snapshot.hasTrack) return null;
-  if (snapshot.isLive) return { isLive: true, stationId: snapshot.stationId, meta: trackMeta };
-  return { reciterId: snapshot.reciterId, surahNum: snapshot.surahNum, elapsed: snapshot.elapsed || 0, duration: snapshot.duration || 0, meta: trackMeta };
+  if (snapshot.isLive) return { isLive: true, stationId: snapshot.stationId, meta: trackMeta, reqId: snapshot.reqId };
+  return { reciterId: snapshot.reciterId, surahNum: snapshot.surahNum, elapsed: snapshot.elapsed || 0, duration: snapshot.duration || 0, meta: trackMeta, reqId: snapshot.reqId };
 }
 
 // Step `dir` places (+1 next, -1 prev) through the active order from `base` (the
@@ -525,6 +530,18 @@ function adjacentSurahNum(dir, base) {
 }
 // Auto-advance on track end is just a forward step through the active order.
 function nextSurahNum() { return adjacentSurahNum(1); }
+// Would auto-advance have to wrap back to the top? (Autoplay walks to the end and
+// stops; only Repeat All loops.) Manual next/prev still wrap.
+function atEndForAutoplay() {
+  if (settings.repeat === 'all') return false;
+  if (playlist && playlist.length) return playlistIndex >= playlist.length - 1;
+  const order = currentOrder();
+  const n = order.length;
+  const i = order.indexOf(String(snapshot.surahNum));
+  if (!n || i < 0) return false;
+  for (let j = i + 1; j < n; j++) if (surahAvailable(snapshot.reciterId, order[j])) return false;
+  return true;
+}
 
 // Advance/retreat within the favorites playlist. Returns true if it handled the
 // move (we're in playlist mode), false to let the caller fall back to surah-list nav.
@@ -553,6 +570,7 @@ function upNextMeta() {
   if (sleepEndOfSurah) return null;
   if (settings.repeat === 'one') return null;
   if (!(settings.repeat === 'all' || settings.autoplay)) return null;
+  if (atEndForAutoplay()) return null;
   if (playlist && playlist.length) {
     const it = playlistItemAt(playlistIndex + 1);
     return it ? { title: it.title || ('Surah ' + it.surahNum) } : null;
@@ -585,8 +603,18 @@ function updateBadge(force) {
 // The badge text persists across browser restarts, but playback doesn't —
 // refresh it from the (fresh, not-playing) snapshot so a stale ▶ never survives
 // a relaunch or an update.
-if (chrome.runtime.onStartup) chrome.runtime.onStartup.addListener(() => updateBadge(true));
-if (chrome.runtime.onInstalled) chrome.runtime.onInstalled.addListener(() => updateBadge(true));
+async function dropStaleSleepTimer(restart) {
+  if (hydrating) { try { await hydrating; } catch (_) {} }
+  if (!snapshot.sleepMin) return;
+  let alarm = null;
+  try { alarm = chrome.alarms ? await chrome.alarms.get(SLEEP_ALARM) : null; } catch (_) {}
+  if (snapshot.sleepMin > 0 && alarm) return;
+  if (snapshot.sleepMin === -1 && !restart) return;   // end-of-surah has no alarm; an update keeps it
+  snapshot.sleepMin = 0; sleepEndOfSurah = false;
+  persistSettings();
+}
+if (chrome.runtime.onStartup) chrome.runtime.onStartup.addListener(() => { updateBadge(true); dropStaleSleepTimer(true); });
+if (chrome.runtime.onInstalled) chrome.runtime.onInstalled.addListener(() => { updateBadge(true); dropStaleSleepTimer(false); });
 
 function handleEnded() {
   // If the track ended before the stored settings were read (a cold-started worker
@@ -605,6 +633,7 @@ function handleEnded() {
   }
   if (settings.repeat === 'one') { sendToOffscreen({ cmd: 'restart' }); return; }
   if (settings.repeat === 'all' || settings.autoplay) {
+    if (atEndForAutoplay()) { snapshot.playing = false; broadcast(); return; }
     if (advancePlaylist(1)) return;
     // A lone local upload has no surah list to advance through — stop at its end
     // instead of jumping to a surah of some built-in reciter.
@@ -640,12 +669,21 @@ async function ensureOffscreen() {
 }
 
 async function sendToOffscreen(msg) {
-  await ensureOffscreen();
+  try { await ensureOffscreen(); }
+  catch (e) { if (!/single offscreen/i.test(String(e && e.message))) console.warn('offscreen create failed:', e); }
   // Spread FIRST, then force the address — otherwise a forwarded popup command
   // (which carries to:'bg') overwrites to:'offscreen' and the offscreen ignores it.
   // Every command carries the persisted volume so a freshly created offscreen doc
   // (whose <audio> starts back at volume 1) is corrected with its first command.
-  return chrome.runtime.sendMessage({ ...msg, to: 'offscreen', volume: snapshot.volume });
+  try {
+    return await chrome.runtime.sendMessage({ ...msg, to: 'offscreen', volume: snapshot.volume });
+  } catch (e) {
+    // Only a missing receiver is a real failure (no listener answers, by design).
+    if (/Receiving end does not exist/i.test(String(e && e.message)) && (msg.cmd === 'play' || msg.cmd === 'radio') && snapshot.status === 'loading') {
+      snapshot.status = 'error'; snapshot.errorKind = 'network'; snapshot.playing = false;
+      broadcast();
+    }
+  }
 }
 
 function broadcast() {
@@ -670,10 +708,15 @@ function ingestSettings(m) {
 
 // Events coming back from the offscreen audio element.
 function handleEvent(msg) {
+  // A report from the source we've already replaced (its pause/ended/error raced
+  // the switch) must not be filed under the new track.
+  if (typeof msg.reqId === 'number' && typeof snapshot.reqId === 'number' && msg.reqId < snapshot.reqId) return;
   audioReportedSinceBoot = true;
   trackListening(msg.snapshot);   // sum listened time for the streak log
   if (msg.evt === 'ended') { snapshot.elapsed = snapshot.duration || snapshot.elapsed; persistTrack(true); handleEnded(); return; }
-  if (msg.evt === 'play') playlistErrorSkips = 0;   // a source loaded fine — reset the skip budget
+  // 'playing' = audio really flows ('play' fires on the bare request, so an
+  // all-broken playlist used to reset the budget and skip forever).
+  if (msg.evt === 'playing') playlistErrorSkips = 0;
   // A broken playlist entry (deleted upload, missing file) shouldn't strand the
   // whole session: skip to the next entry, bounded so an all-broken playlist can't
   // spin forever. Non-playlist errors surface to the UI as before.
@@ -694,6 +737,13 @@ function handleCommand(msg, sendResponse) {
     case 'getState':
       snapshot.upNext = upNextMeta();
       snapshot.listId = playlist && playlist.length ? playlistListId : null;
+      if (snapshot.status === 'loading' && !creating && Date.now() - loadingSince > 8000) {
+        hasOffscreen().then((yes) => {
+          if (!yes && snapshot.status === 'loading') { snapshot.status = snapshot.hasTrack ? 'ready' : 'idle'; snapshot.playing = false; snapshot.restored = true; }
+          sendResponse(snapshot);
+        }).catch(() => sendResponse(snapshot));
+        return;
+      }
       sendResponse(snapshot);
       return;
     case 'settings':
@@ -800,7 +850,8 @@ function handleCommand(msg, sendResponse) {
       if (!snapshot.hasTrack || snapshot.isLive) return;
       forgetPosition(snapshot.reciterId, snapshot.surahNum);
       snapshot.resumedAt = 0; snapshot.elapsed = 0;
-      sendToOffscreen({ cmd: 'restart', source: { ...currentSource(), elapsed: 0 } });
+      if (snapshot.status === 'loading') sendToOffscreen({ cmd: 'play', reciterId: snapshot.reciterId, surahNum: snapshot.surahNum, meta: trackMeta, resumeAt: 0, reqId: snapshot.reqId });
+      else sendToOffscreen({ cmd: 'restart', source: { ...currentSource(), elapsed: 0 } });
       broadcast();
       return;
     case 'toggle':

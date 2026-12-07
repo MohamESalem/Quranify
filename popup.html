@@ -24,16 +24,17 @@
     background: var(--bootBg, #0e1113);
   }
   .qscroll::-webkit-scrollbar { width: 6px; }
-  /* Thumb colour follows the active theme (set on #app by popup.js) — the old
-   * hard-coded dark slate floated oddly on the light theme's white lists. */
-  .qscroll::-webkit-scrollbar-thumb { background: var(--scrollThumb, #33433f); border-radius: 8px; }
+  /* The thumb only shows while the pointer is over a list, so resting screens stay
+   * clean. Its colour follows the theme (--scrollThumb, set on #app by popup.js). */
+  .qscroll::-webkit-scrollbar-thumb { background: transparent; border-radius: 8px; }
+  .qscroll:hover::-webkit-scrollbar-thumb { background: var(--scrollThumb, #2a3034); }
   .qscroll::-webkit-scrollbar-track { background: transparent; }
 
   /* Keyboard focus: an accent ring on the focused control, but ONLY for keyboard
    * navigation (:focus-visible) — mouse clicks never show it. --focusRing follows
    * the active accent (set on #app by popup.js). */
   [tabindex]:focus-visible, input:focus-visible {
-    outline: 2px solid var(--focusRing, #3fae6b);
+    outline: 2px solid var(--focusRing, #4fc48c);
     outline-offset: 2px;
   }
   [tabindex]:focus:not(:focus-visible) { outline: none; }
@@ -78,6 +79,9 @@
   @keyframes qscreenBack { 0% { opacity: 0; transform: translateX(-18px) scale(0.988); } 100% { opacity: 1; transform: translateX(0) scale(1); } }
   .qscreen-fwd > * { animation: qscreenFwd .28s cubic-bezier(.3,1.22,.5,1) both; }
   .qscreen-back > * { animation: qscreenBack .28s cubic-bezier(.3,1.22,.5,1) both; }
+  /* Right-to-left (Arabic/Urdu): "deeper" arrives from the left, so mirror them. */
+  #app[dir="rtl"].qscreen-fwd > * { animation-name: qscreenBack; }
+  #app[dir="rtl"].qscreen-back > * { animation-name: qscreenFwd; }
 
   /* Theme/accent switch: the rebuilt screen cross-fades in instead of snapping. */
   .qthemefade > * { animation: qfade .32s ease both; }
@@ -141,7 +145,10 @@
     -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 16px), transparent 100%);
             mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 16px), transparent 100%);
   }
-  /* Pressable list rows: slightly stronger press feedback than generic .hoverable. */
+  /* Pressable list rows: a soft tint on hover (rows are transparent, so the
+   * generic brightness filter barely showed) and a slightly stronger press.
+   * !important: rows set their background inline. --rowHover is per theme. */
+  .qrow.hoverable:hover { filter: none; background-image: linear-gradient(var(--rowHover, rgba(255,255,255,0.045)), var(--rowHover, rgba(255,255,255,0.045))) !important; }
   .qrow:active { transform: scale(0.975); }
   /* A reusable card-rise on first paint for empty states / banners. */
   .qcardrise { animation: qrise .26s cubic-bezier(.22,1,.36,1) both; }
@@ -155,6 +162,12 @@
   @keyframes qshimmer { 0% { background-position: 100% 0; } 100% { background-position: 0 0; } }
   .qskel { background-size: 300% 100%; animation: qshimmer 1.4s ease-in-out infinite; }
   @media (prefers-reduced-motion: reduce) { .qskel { animation: none; } .qact { transition: none; } }
+  /* Reduced motion, everywhere: also covers animations set inline (waveform,
+   * live dots, overlays, toasts). Only the loading spinner keeps turning. */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+    .qspin { animation-duration: .8s !important; animation-iteration-count: infinite !important; }
+  }
 </style>
 </head>
 <body>

@@ -63,7 +63,7 @@ const walk = (n, fn) => { fn(n); (n.children || []).forEach((c) => walk(c, fn));
 
 function bootPopup({ snapshot = null, local = null, sync = undefined } = {}) {
   const appNode = mk('div');
-  const sent = [];
+  const sent = [], listeners = [];
   const localData = local ? JSON.parse(JSON.stringify(local)) : {}, ls = {};
   const document = {
     createElement: (t) => mk(t),
@@ -81,7 +81,7 @@ function bootPopup({ snapshot = null, local = null, sync = undefined } = {}) {
     runtime: {
       lastError: undefined,
       id: 'testid',
-      onMessage: { addListener() {} },
+      onMessage: { addListener(f) { listeners.push(f); } },
       sendMessage(msg, cb) {
         if (typeof cb === 'function') {
           const reply = msg.cmd === 'getState' ? snapshot : msg.cmd === 'getListenLog' ? { days: {} } : undefined;
@@ -123,6 +123,7 @@ function bootPopup({ snapshot = null, local = null, sync = undefined } = {}) {
   return {
     sandbox, appNode, sent, ls, document, localData, chrome,
     js: (expr) => vm.runInContext(expr, sandbox),
+    msg: (m) => listeners.forEach((f) => f(m)),
     lastSent: (cmd) => sent.filter((m) => m.cmd === cmd).slice(-1)[0]
   };
 }
@@ -375,7 +376,22 @@ process.on('unhandledRejection', (e) => { failures++; console.error('FAIL  unhan
   const back2 = await p.sandbox.readSyncMirror();
   check('sync: the parts read back to the same lists', !!back2 && back2.body.pls.length === 12 && back2.body.pls[11].e.length === 80);
   store.qsync_1.t = 1;   // a half-propagated write
-  check('sync: a mismatched part is ignored, not misread', (await p.sandbox.readSyncMirror()) === null);
+  { const half = await p.sandbox.readSyncMirror(); check('sync: a mismatched part is ignored, not misread', !!half && half.incomplete === true && !half.body); }
+
+  // A playback snapshot that lands before init has read storage must not write the
+  // in-memory defaults over the user's data.
+  p = bootPopup({ local: { quranExtState: { favorites: [{ kind: 'builtin', reciterId: 7, surahNum: '18' }], theme: 'light', appLang: 'English' } } });
+  p.msg({ channel: 'playback', snapshot: { reqId: 5, reciterId: 7, surahNum: '9', status: 'ready', playing: true, elapsed: 3, duration: 900, sleepMin: 30 } });
+  check('an early snapshot does not overwrite stored favorites', !p.localData.quranExtState || (p.localData.quranExtState.favorites || []).length === 1);
+  await wait(60);
+  check('…and boot still loads them', p.js('state.favorites.length') === 1 && p.js('state.theme') === 'light');
+
+  // Search: spaces, Urdu letter forms and any-language reciter names.
+  check('search ignores spaces ("al kahf")', p.js("surahMatches({ num: '18', name: 'Al-Kahf', arabic: 'الكهف' }, normSearch('al kahf'))") === true);
+  check('Urdu letter forms fold to Arabic', p.js("normSearch('عبدالرحمٰن السدیس') === normSearch('عبد الرحمن السديس')") === true);
+  check('an Arabic query finds a reciter in the English UI', p.js("state.appLang = 'English'; reciterMatches(reciterById(3), normSearch('السديس'))") === true);
+  check('corrupt entries are dropped on load', p.js("validEntry({ kind: 'builtin', reciterId: 7, surahNum: 'undefined' })") === false && p.js("validEntry({ kind: 'builtin', reciterId: 7, surahNum: '114' })") === true);
+  check('a reciter picker opened with no surah never shows "null"', (() => { p.js("state.pickSurahNum = null; go('pickReciter')"); return p.js('state.pickSurahNum') !== null; })());
 
   // No writes before boot has read the mirror.
   p = bootPopup({ sync: {} });
