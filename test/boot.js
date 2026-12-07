@@ -250,6 +250,11 @@ process.on('unhandledRejection', (e) => { failures++; console.error('FAIL  unhan
   p.js("state.stationId='cairo'; state.isLive=false; state.playing=false; state.status='idle';");
   check('the Arabic station name comes from the catalogue', (p.js("state.appLang='Arabic'"), p.js("stationLabel(stationById('saudi'))") === 'إذاعة القرآن الكريم من السعودية'));
   p.js("state.appLang='English';");
+  p.js("state.isLive=false; state.lastRadio=false; state.hasPlayed=true; go('home');");
+  check('the home radio card links to all stations', p.js('refs.radioAllLink && refs.radioAllLink.children[0].textContent') === p.js('L().allStations'));
+  p.js("state.lastRadio=true; go('home');");
+  check('…and so does the Last played card when radio was last', p.js('refs.radioAllLink && refs.radioAllLink.children[0].textContent') === p.js('L().allStations'));
+  p.js("state.lastRadio=false;");
   p.js("state.stationId='cairo'; applySnapshot({ reqId: 9000, status: 'ready', playing: true, isLive: true, stationId: 'tafsir', reciterId: 7, surahNum: '1' });");
   check('a snapshot from another station updates the popup', p.js('state.stationId') === 'tafsir');
 

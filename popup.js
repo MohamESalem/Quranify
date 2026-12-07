@@ -2182,9 +2182,9 @@ function surahRowNode(ch, onPlay, addEntry, unavailable) {
 }
 
 // Card for the live radio (the last station chosen). Red broadcast avatar + station name + a
-// pulsing "live" dot. Reused both as a standalone home entry and as the "Last
-// Played" card when the radio was the last thing played. `opts.lastPlayed` tints it
-// like the last-played card; the NEW badge always sits inline with the title.
+// pulsing "live" dot, and an "All stations" link along the bottom. Reused both as
+// a standalone home entry and as the "Last Played" card when the radio was the
+// last thing played. `opts.lastPlayed` tints it like the last-played card.
 function radioCardNode(opts) {
   const c = T(), t = L();
   const o = opts || {};
@@ -2194,7 +2194,7 @@ function radioCardNode(opts) {
   const pad = o.lastPlayed ? 14 : 12, rad = o.lastPlayed ? 18 : 16;
   // As the hero it carries hero elevation; as the discovery card it sits a level
   // lower than the Last Played hero, so home has ONE clear loudest element.
-  const card = el('div', `position:relative;overflow:hidden;display:flex;align-items:center;gap:12px;padding:${pad}px;border-radius:${rad}px;background:${bg};border:1px solid ${c.line2};box-shadow:${cardShadow(o.lastPlayed ? 1.2 : 0.6)};cursor:pointer;`, { onClick: o.lastPlayed ? openLastPlayed : () => playRadio() });
+  const card = el('div', `position:relative;overflow:hidden;display:flex;flex-direction:column;padding:${pad}px;border-radius:${rad}px;background:${bg};border:1px solid ${c.line2};box-shadow:${cardShadow(o.lastPlayed ? 1.2 : 0.6)};cursor:pointer;`, { onClick: o.lastPlayed ? openLastPlayed : () => playRadio() });
   card.classList.add('hoverable');
   // As the hero (last-played) card it carries the same corner ornament as the
   // recitation hero, tinted the radio's broadcast red.
@@ -2220,7 +2220,17 @@ function radioCardNode(opts) {
   // the standalone discovery card's button is always a static "play" to start radio.
   if (o.lastPlayed) { refs.homeBtn = btn; renderHomeBtn(); }
   else { btn.appendChild(svg(ICON.playWhite(16))); btn.setAttribute('aria-label', t.aPlay); }
-  card.appendChild(av); card.appendChild(mid); card.appendChild(btn);
+  const row = el('div', 'display:flex;align-items:center;gap:12px;');
+  row.appendChild(av); row.appendChild(mid); row.appendChild(btn);
+  card.appendChild(row);
+  // "All stations": the card itself plays the last station, so without this the
+  // most visible radio entry on home never led to the other stations.
+  const all = el('div', `position:relative;display:flex;align-items:center;gap:6px;margin-top:${pad - 2}px;padding-top:${pad - 4}px;border-top:1px solid ${c.line2};font-size:12.5px;font-weight:600;color:${c.accentText};cursor:pointer;`, { onClick: () => go('radio') });
+  all.appendChild(el('span', 'flex:1;min-width:0;', { text: t.allStations }));
+  const chev = svg(ICON.back(!t.rtl)); chev.setAttribute('width', '16'); chev.setAttribute('height', '16');
+  all.appendChild(chev);
+  card.appendChild(all);
+  refs.radioAllLink = all;
   return card;
 }
 
